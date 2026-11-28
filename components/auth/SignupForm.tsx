@@ -101,7 +101,7 @@ export default function SignupForm({ nextPath = "/dashboard" }: { nextPath?: str
     if (oauthError) {
       const msg = oauthError.message.toLowerCase();
       if (msg.includes("already") || msg.includes("registered") || msg.includes("exists")) {
-        setError("This Google or X account is already connected to an active Pow3Folio account. Log in instead.");
+        setError("This Google or X account is already connected to an active Powfolio account. Log in instead.");
       } else {
         setError(oauthError.message);
       }
