@@ -23,7 +23,6 @@ type ResolvePayload = {
 
 export default function CollectibleCard({ item, profileUrl }: Props) {
   const shareUrl = item.url || profileUrl;
-  const meta = [item.chain, item.collection_name, item.token_id].filter((v) => v != null && String(v) !== "").join(" · ");
   const contract = useMemo(() => {
     const tagged = (item.tags || []).find((t) => t.startsWith("ca:"))?.slice(3) || "";
     if (tagged) return tagged;
@@ -102,12 +101,19 @@ export default function CollectibleCard({ item, profileUrl }: Props) {
       <div className="aspect-square w-full overflow-hidden rounded-xl bg-surface-elevated">
         <NFTMediaRenderer src={src} type={kind} posterUrl={posterUrl} onExhausted={handleExhausted} />
       </div>
-      <div className="mt-2 flex items-start justify-between gap-2">
-        <div className="min-w-0 flex-1">
-          <h3 className="text-sm font-medium leading-snug line-clamp-2">{item.title}</h3>
-          {meta && <p className="mt-0.5 text-[11px] text-foreground-muted line-clamp-2">{meta}</p>}
+      <div className="mt-2 space-y-0.5">
+        <div className="flex items-start justify-between gap-2">
+          <h3 className="min-w-0 flex-1 text-sm font-semibold leading-snug line-clamp-1">{item.title}</h3>
+          <ShareButton title={item.title} url={shareUrl} />
         </div>
-        <ShareButton title={item.title} url={shareUrl} />
+        {item.collection_name && (
+          <p className="text-[12px] text-foreground-muted line-clamp-1">{item.collection_name}</p>
+        )}
+        {(item.chain || item.token_id) && (
+          <p className="text-[11px] text-foreground-subtle line-clamp-1">
+            {[item.chain, item.token_id != null ? `#${item.token_id}` : null].filter(Boolean).join(" · ")}
+          </p>
+        )}
       </div>
     </>
   );
