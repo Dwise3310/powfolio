@@ -28,6 +28,16 @@ function collectFactors(data: { all?: Factor[]; totp?: Factor[] } | null): Facto
   return [...byId.values()].filter((f) => (f.factor_type || "totp") === "totp");
 }
 
+function formatRemaining(ms: number): string {
+  const totalSec = Math.max(1, Math.ceil(ms / 1000));
+  const h = Math.floor(totalSec / 3600);
+  const m = Math.floor((totalSec % 3600) / 60);
+  const s = totalSec % 60;
+  if (h > 0) return `${h}h ${m}m`;
+  if (m > 0) return `${m}m ${s}s`;
+  return `${s}s`;
+}
+
 export default function MfaSetup({ enrolled }: { enrolled: boolean }) {
   const router = useRouter();
   const [mode, setMode] = useState<"loading" | "enroll" | "verify">(enrolled ? "verify" : "loading");
@@ -41,6 +51,9 @@ export default function MfaSetup({ enrolled }: { enrolled: boolean }) {
   const [copied, setCopied] = useState(false);
   const [showSecret, setShowSecret] = useState(false);
   const [existingName, setExistingName] = useState("Powfolio ops");
+  const [locked, setLocked] = useState(false);
+  const [remainingMs, setRemainingMs] = useState(0);
+  const [remainingAttempts, setRemainingAttempts] = useState(3);
   const bootstrapped = useRef(false);
 
   const groupedSecret = useMemo(() => {
@@ -49,6 +62,57 @@ export default function MfaSetup({ enrolled }: { enrolled: boolean }) {
   }, [secret]);
 
   const selectedApp = APPS.find((a) => a.id === app) || APPS[0];
+
+  const applyLockPayload = useCallback((json: {
+    locked?: boolean;
+    remainingMs?: number;
+    remainingAttempts?: number;
+    message?: string | null;
+    error?: string;
+  }) => {
+    if (typeof json.remainingAttempts === "number") setRemainingAttempts(json.remainingAttempts);
+    if (json.locked) {
+      setLocked(true);
+      setRemainingMs(Number(json.remainingMs) || 0);
+      setError(json.error || json.message || `Too many wrong codes. Locked for ${formatRemaining(Number(json.remainingMs) || 0)}.`);
+    } else if (json.locked === false) {
+      setLocked(false);
+      setRemainingMs(0);
+    }
+  }, []);
+
+  const refreshLockStatus = useCallback(async () => {
+    try {
+      const res = await fetch("/api/admin/mfa/verify");
+      const json = (await res.json()) as {
+        locked?: boolean;
+        remainingMs?: number;
+        remainingAttempts?: number;
+        message?: string | null;
+      };
+      applyLockPayload(json);
+      if (json.locked && json.message) setError(json.message);
+    } catch {
+      /* ignore status probe failures */
+    }
+  }, [applyLockPayload]);
+
+  useEffect(() => {
+    if (!locked || remainingMs <= 0) return;
+    const tick = window.setInterval(() => {
+      setRemainingMs((ms) => {
+        const next = Math.max(0, ms - 1000);
+        if (next <= 0) {
+          setLocked(false);
+          setRemainingAttempts(3);
+          setError(null);
+          return 0;
+        }
+        return next;
+      });
+    }, 1000);
+    return () => window.clearInterval(tick);
+  }, [locked, remainingMs > 0]);
 
   const clearStuck = useCallback(async (action: "clear_unverified" | "reset_all") => {
     await fetch("/api/admin/mfa", {
@@ -76,6 +140,7 @@ export default function MfaSetup({ enrolled }: { enrolled: boolean }) {
       setError(null);
       const supabase = createClient();
       try {
+        await refreshLockStatus();
         const listed = await supabase.auth.mfa.listFactors();
         if (listed.error) throw new Error(listed.error.message);
         const factors = collectFactors(listed.data);
@@ -119,7 +184,7 @@ export default function MfaSetup({ enrolled }: { enrolled: boolean }) {
       }
       setBusy(false);
     },
-    [clearStuck, enrolled, startEnroll]
+    [clearStuck, enrolled, startEnroll, refreshLockStatus]
   );
 
   useEffect(() => {
@@ -141,36 +206,33 @@ export default function MfaSetup({ enrolled }: { enrolled: boolean }) {
 
   async function verify(e: React.FormEvent) {
     e.preventDefault();
+    if (locked) return;
     setBusy(true);
     setError(null);
-    const supabase = createClient();
     try {
-      let id = factorId;
-      if (!id) {
-        const { data: factors } = await supabase.auth.mfa.listFactors();
-        id = collectFactors(factors).find((f) => f.status === "verified" || f.status === "unverified")?.id || null;
-      }
-      if (!id) {
-        setError("No authenticator is attached yet. Start setup again so a QR code and key appear.");
-        setBusy(false);
-        return;
-      }
-      const challenge = await supabase.auth.mfa.challenge({ factorId: id });
-      if (challenge.error) {
-        setError(challenge.error.message);
-        setBusy(false);
-        return;
-      }
-      const result = await supabase.auth.mfa.verify({
-        factorId: id,
-        challengeId: challenge.data.id,
-        code: code.trim(),
+      const res = await fetch("/api/admin/mfa/verify", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code: code.trim(), factorId }),
       });
-      if (result.error) {
-        setError(result.error.message);
+      const json = (await res.json()) as {
+        ok?: boolean;
+        error?: string;
+        locked?: boolean;
+        remainingMs?: number;
+        remainingAttempts?: number;
+      };
+
+      if (!res.ok || !json.ok) {
+        applyLockPayload(json);
+        setError(json.error || "Verification failed");
         setBusy(false);
         return;
       }
+
+      setLocked(false);
+      setRemainingMs(0);
+      setRemainingAttempts(3);
       router.replace("/ops");
       router.refresh();
     } catch (err) {
@@ -274,6 +336,16 @@ export default function MfaSetup({ enrolled }: { enrolled: boolean }) {
         </section>
       )}
 
+      {locked && (
+        <div className="mb-4 rounded-2xl border border-danger/40 bg-danger/10 p-4 text-sm text-danger">
+          <p className="font-semibold">MFA locked</p>
+          <p className="mt-1">
+            3 wrong codes triggered a 3-hour lockdown. Try again in{" "}
+            <span className="font-mono font-semibold">{formatRemaining(remainingMs)}</span>.
+          </p>
+        </div>
+      )}
+
       {mode !== "loading" && (
         <form onSubmit={verify} className="mt-4 rounded-2xl border border-border bg-surface p-5">
           <p className="text-[11px] font-medium uppercase tracking-[0.16em] text-foreground-subtle">
@@ -291,13 +363,19 @@ export default function MfaSetup({ enrolled }: { enrolled: boolean }) {
             maxLength={8}
             value={code}
             onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 8))}
+            disabled={locked}
             required
           />
+          {!locked && remainingAttempts < 3 && remainingAttempts > 0 && (
+            <p className="mt-2 text-xs text-amber-600 dark:text-amber-400">
+              {remainingAttempts} attempt{remainingAttempts === 1 ? "" : "s"} left before a 3-hour lock.
+            </p>
+          )}
           {error && (
             <div className="mt-3 rounded-xl border border-danger/30 bg-danger/10 px-3 py-2 text-sm text-danger">{error}</div>
           )}
-          <button className="btn-primary mt-4 w-full" disabled={busy || code.trim().length < 6}>
-            {busy ? "Checking\u2026" : "Verify and enter Ops"}
+          <button className="btn-primary mt-4 w-full" disabled={busy || locked || code.trim().length < 6}>
+            {busy ? "Checking\u2026" : locked ? `Locked · ${formatRemaining(remainingMs)}` : "Verify and enter Ops"}
           </button>
         </form>
       )}
