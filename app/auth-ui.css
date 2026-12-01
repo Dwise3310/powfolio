@@ -88,12 +88,15 @@
 .field-notch-action:hover { text-decoration: underline; }
 
 .otp-orbit-stage { position: relative; width: 220px; height: 220px; }
-.otp-orbit-arm { position: absolute; left: 50%; top: 50%; width: 0; height: 0; }
-.otp-orbit-arm .otp-squircle { position: absolute; left: -25px; top: -25px; margin: 0; }
-.otp-orbit-arm:nth-child(1) .otp-squircle { transform: translateX(-90px); }
-.otp-orbit-arm:nth-child(2) .otp-squircle { transform: translateX(-30px); }
-.otp-orbit-arm:nth-child(3) .otp-squircle { transform: translateX(30px); }
-.otp-orbit-arm:nth-child(4) .otp-squircle { transform: translateX(90px); }
+.otp-orbit-arm { position: absolute; left: 50%; top: 50%; width: 0; height: 0; transform: rotate(var(--start, 0deg)); }
+.otp-orbit-arm .otp-squircle {
+  position: absolute;
+  left: -25px;
+  top: -25px;
+  margin: 0;
+  /* Idle: sit on a true circle (r=78) matching the orbit path; counter-rotate so digits stay upright */
+  transform: translateX(78px) rotate(calc(var(--start, 0deg) * -1));
+}
 .is-orbiting .otp-orbit-arm { animation: armSpin 1.4s linear forwards; animation-delay: var(--delay, 0s); }
 .is-orbiting .otp-orbit-arm .otp-squircle { animation: tileHold 1.4s linear forwards; animation-delay: var(--delay, 0s); }
 @keyframes armSpin {
