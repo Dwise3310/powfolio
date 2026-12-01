@@ -35,20 +35,31 @@ export async function sendTransactionalEmail(opts: {
     console.info("mail skipped", opts.subject, opts.to);
     return { skipped: true as const };
   }
-  const res = await fetch("https://api.resend.com/emails", {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${key}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
-      from: FROM,
-      to: [opts.to],
-      subject: opts.subject,
-      text: opts.text,
-      html: opts.html || opts.text.replace(/\n/g, "<br/>"),
-    }),
-  });
+  const payload = {
+    from: FROM,
+    to: [opts.to],
+    subject: opts.subject,
+    text: opts.text,
+    html: opts.html || opts.text.replace(/\n/g, "<br/>"),
+  };
+
+  async function attempt() {
+    return fetch("https://api.resend.com/emails", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${key}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(payload),
+    });
+  }
+
+  let res = await attempt();
+  // One retry for transient Resend rate-limit / 5xx
+  if (!res.ok && (res.status === 429 || res.status >= 500)) {
+    await new Promise((r) => setTimeout(r, 700));
+    res = await attempt();
+  }
   if (!res.ok) {
     const body = await res.text().catch(() => "");
     console.error("mail failed", res.status, body);
