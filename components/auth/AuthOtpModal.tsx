@@ -56,7 +56,7 @@ export default function AuthOtpModal({
 
           <div className={`otp-orbit-stage ${orbiting || otpPhase === "orbit" ? "is-orbiting" : ""} ${showResult ? "is-done" : ""}`}>
             {[0, 1, 2, 3].map((i) => (
-              <div key={i} className="otp-orbit-arm" style={{ ["--delay" as string]: `${(3 - i) * 0.1}s`, ["--start" as string]: `${(3 - i) * 50}deg` }}>
+              <div key={i} className="otp-orbit-arm" style={{ ["--delay" as string]: `${(3 - i) * 0.08}s`, ["--start" as string]: `${i * 90}deg` }}>
                 <input
                   ref={(el) => { otpRefs.current[i] = el; }}
                   type="text"
