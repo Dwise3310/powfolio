@@ -19,7 +19,8 @@ import { SITE_DESCRIPTION, SITE_NAME, SITE_TAGLINE, SITE_URL } from "@/lib/site"
 const geistSans = Geist({ variable: "--font-geist-sans", subsets: ["latin"] });
 const geistMono = Geist_Mono({ variable: "--font-geist-mono", subsets: ["latin"] });
 const FAVICON = "/folio-mark.png?v=20260924";
-const OG_IMAGE = "/brand/og-default.png";
+/** Prefer a dedicated 1200×630 card at /brand/og-default.png when available */
+const OG_IMAGE = "/folio-mark.png";
 const PAGE_TITLE = `${SITE_NAME} — ${SITE_TAGLINE}`;
 
 export const metadata: Metadata = {
