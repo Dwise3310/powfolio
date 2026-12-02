@@ -6,8 +6,11 @@ const configuredSiteUrl = (process.env.NEXT_PUBLIC_SITE_URL || "https://www.powf
 const normalizedSiteUrl = configuredSiteUrl.replace(/^https:\/\/powfolio\.xyz(?=\/|$)/i, "https://www.powfolio.xyz");
 export const SITE_URL = normalizedSiteUrl;
 
+/** ~155 chars — used for meta description, OG, Twitter */
 export const SITE_DESCRIPTION =
-  "Powfolio is a proof-of-work portfolio and Web3 identity for professionals. Build a public portfolio, Web3 CV or resume, showcase work, and share one trusted talent profile.";
+  "One link to prove your Web3 work. Portfolio for traders, builders, researchers, and community managers. No resume required.";
+
+export const SITE_TAGLINE = "Web3 Proof-of-Work Portfolio";
 
 export function absoluteUrl(path = "/") {
   if (/^https?:\/\//i.test(path)) return path;
