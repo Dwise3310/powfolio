@@ -31,6 +31,8 @@ type TxItem = {
   method?: string | null;
   result?: string;
   hash?: string;
+  created_contract?: { hash?: string } | null;
+  transaction_types?: string[] | null;
 };
 
 type TransferItem = {
@@ -39,10 +41,12 @@ type TransferItem = {
   token?: { address_hash?: string; symbol?: string; name?: string; type?: string };
   from?: { hash?: string } | null;
   to?: { hash?: string } | null;
+  type?: string;
+  token_id?: string;
 };
 
 type NftItem = {
-  token?: { address_hash?: string; name?: string; symbol?: string };
+  token?: { address_hash?: string; name?: string; symbol?: string; type?: string };
   id?: string;
   image_url?: string | null;
   media_url?: string | null;
@@ -95,74 +99,72 @@ async function withBudget<T>(task: Promise<T>, fallback: T, ms = CHAIN_BUDGET_MS
   }
 }
 
-function deriveActivity(txs: TxItem[], transfers: TransferItem[]) {
+export function deriveActivity(stamps: string[]) {
   const days = new Set<string>();
   const counts: Record<string, number> = {};
-  const kinds: Record<string, number> = {};
-  const methods: Record<string, number> = {};
-  for (const t of txs) {
-    if (!t.timestamp) continue;
-    const day = t.timestamp.slice(0, 10);
+  for (const raw of stamps) {
+    if (!raw) continue;
+    const day = raw.slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) continue;
     days.add(day);
     counts[day] = (counts[day] || 0) + 1;
-    const kind = t.method ? "contract" : "transfer";
-    kinds[kind] = (kinds[kind] || 0) + 1;
-    if (t.method) methods[t.method] = (methods[t.method] || 0) + 1;
-  }
-  for (const t of transfers) {
-    if (!t.timestamp) continue;
-    const day = t.timestamp.slice(0, 10);
-    days.add(day);
-    counts[day] = (counts[day] || 0) + 1;
-    kinds["token"] = (kinds["token"] || 0) + 1;
   }
   const sorted = [...days].sort();
   return {
     activityDays: sorted,
     activityCounts: counts,
-    activityKinds: kinds,
-    activityMethods: methods,
     activeDays: sorted.length,
     activeWeeks: new Set(sorted.map((d) => d.slice(0, 7))).size,
     activeMonths: new Set(sorted.map((d) => d.slice(0, 7))).size,
   };
 }
 
-function applyActivity(chain: OnchainChain, act: ReturnType<typeof deriveActivity>) {
+export function applyActivity(chain: OnchainChain, stamps: string[]) {
+  const act = deriveActivity(stamps);
   chain.activityDays = act.activityDays;
-  chain.activityCounts = act.activityCounts;
-  chain.activityKinds = act.activityKinds;
-  chain.activityMethods = act.activityMethods;
-  chain.activeDays = act.activeDays;
-  chain.activeWeeks = act.activeWeeks;
-  chain.activeMonths = act.activeMonths;
+  chain.activityCounts = { ...(chain.activityCounts || {}), ...act.activityCounts };
+  for (const [day, n] of Object.entries(act.activityCounts)) {
+    chain.activityCounts[day] = Math.max(chain.activityCounts[day] || 0, n);
+  }
+  chain.activityDays = [...new Set([...(chain.activityDays || []), ...act.activityDays])].sort();
+  chain.activeDays = chain.activityDays.length;
+  chain.activeWeeks = new Set(chain.activityDays.map((d) => d.slice(0, 7))).size;
+  chain.activeMonths = new Set(chain.activityDays.map((d) => d.slice(0, 7))).size;
 }
 
-export async function buildFastFootprint(
-  address: string,
-  opts: {
-    customChains?: CustomChainInput[];
-    importedTokens?: ImportedTokenRef[];
-    deep?: boolean;
-  } = {}
-): Promise<OnchainFootprint> {
-  if (!isAddress(address)) {
-    return {
-      address,
-      ens: null,
-      chains: [],
-      tokens: [],
-      totalTx: 0,
-      totalValueUsd: 0,
-      totalFeesUsd: 0,
-      explorers: [],
-    };
+export function countNfts(transfers: TransferItem[], nftItems: NftItem[], address: string) {
+  const addr = address.toLowerCase();
+  let mints = 0;
+  for (const tr of transfers) {
+    const type = `${tr.token?.type || ""} ${tr.type || ""}`.toUpperCase();
+    if (!(type.includes("721") || type.includes("1155") || type.includes("NFT"))) continue;
+    const from = (tr.from?.hash || "").toLowerCase();
+    if (from === ZERO || /mint/i.test(tr.type || "")) mints += 1;
   }
+  return Math.max(mints, Array.isArray(nftItems) ? nftItems.length : 0);
+}
 
-  const custom = opts.customChains || [];
-  const imported = opts.importedTokens || [];
+export function sumNativeFlow(txs: TxItem[]) {
+  let volumeNative = 0;
+  let feesNative = 0;
+  for (const t of txs) {
+    volumeNative += toNumber(formatUnits(t.value || "0", 18));
+    feesNative += toNumber(formatUnits(t.fee?.value || "0", 18));
+  }
+  return { volumeNative, feesNative };
+}
 
-  // Core EVM chains with Blockscout-compatible explorers
+export async function loadOnchainFootprintFast(
+  address: string,
+  customChains: CustomChainInput[] = [],
+  importedTokens: ImportedTokenRef[] = [],
+  opts: { deep?: boolean } = {}
+): Promise<OnchainFootprint | null> {
+  if (!isAddress(address)) return null;
+
+  const custom = customChains || [];
+  const imported = importedTokens || [];
+
   const presets: Array<{ id: string; name: string; host: string; native: string; chainId?: number }> = [
     { id: "ethereum", name: "Ethereum", host: "https://eth.blockscout.com", native: "ETH", chainId: 1 },
     { id: "base", name: "Base", host: "https://base.blockscout.com", native: "ETH", chainId: 8453 },
@@ -237,7 +239,7 @@ export async function buildFastFootprint(
 
         const txs: TxItem[] = Array.isArray((txPage as any)?.items) ? (txPage as any).items : [];
         const transfers: TransferItem[] = Array.isArray((xferPage as any)?.items) ? (xferPage as any).items : [];
-        const nfts: NftItem[] = Array.isArray((nftPage as any)?.items) ? (nftPage as any).items : [];
+        const nfts: NftItem[] = Array.isArray((nftPage as any)?.items) ? (nftPage as any).items : Array.isArray(nftPage) ? (nftPage as NftItem[]) : [];
 
         if (txs.length) {
           const first = txs[txs.length - 1]?.timestamp;
@@ -249,22 +251,18 @@ export async function buildFastFootprint(
             chain.walletAgeDays = age > 0 ? age : 0;
           }
 
-          // volume + fees from sampled txs
-          let volumeNative = 0;
-          let feesNative = 0;
           const contracts = new Set<string>();
           for (const t of txs) {
-            volumeNative += toNumber(formatUnits(t.value || "0", 18));
-            feesNative += toNumber(formatUnits(t.fee?.value || "0", 18));
             if (t.to?.hash && t.to.hash !== ZERO) contracts.add(t.to.hash.toLowerCase());
             if (t.method) contracts.add((t.to?.hash || "").toLowerCase());
           }
           chain.uniqueContracts = contracts.size;
-          chain.volumeUsd = volumeNative * nativeRate;
-          chain.feesUsd = feesNative * nativeRate;
+
+          const flow = sumNativeFlow(txs);
+          chain.volumeUsd = flow.volumeNative * nativeRate;
+          chain.feesUsd = flow.feesNative * nativeRate;
         }
 
-        // token balances
         const bals = Array.isArray(tokenBals) ? tokenBals : [];
         const tokenSet = new Set<string>();
         for (const item of bals) {
@@ -290,12 +288,13 @@ export async function buildFastFootprint(
         chain.uniqueTokens = tokenSet.size;
         chain.tokenTrades = transfers.length;
         chain.hasHoldings = toNumber(chain.balance) > 0 || bals.length > 0;
+        chain.nftMints = countNfts(transfers, nfts, address);
 
-        // activity from sample
-        const act = deriveActivity(txs, transfers);
-        applyActivity(chain, act);
+        const stamps: string[] = [];
+        for (const t of txs) if (t.timestamp) stamps.push(t.timestamp);
+        for (const t of transfers) if (t.timestamp) stamps.push(t.timestamp);
+        applyActivity(chain, stamps);
 
-        // optional deeper page if requested and budget remains
         if (opts.deep && host && chain.txCount > txs.length) {
           const extraTxs = await withBudget(
             getPagedItems<TxItem>(`${host}/api/v2/addresses/${address}/transactions`, 2, 8000),
@@ -304,20 +303,13 @@ export async function buildFastFootprint(
           );
           if (extraTxs.length) {
             const all = [...txs, ...extraTxs];
-            const act2 = deriveActivity(all, transfers);
-            applyActivity(chain, act2);
-            let feesUsd = 0;
-            let volumeUsd = 0;
-            for (const t of all) {
-              const flow = {
-                valueNative: toNumber(formatUnits(t.value || "0", 18)),
-                feesNative: toNumber(formatUnits(t.fee?.value || "0", 18)),
-              };
-              volumeUsd += flow.valueNative * nativeRate;
-              feesUsd += flow.feesNative * nativeRate;
-            }
-            chain.volumeUsd = volumeUsd;
-            chain.feesUsd = feesUsd;
+            const flow = sumNativeFlow(all);
+            chain.volumeUsd = flow.volumeNative * nativeRate;
+            chain.feesUsd = flow.feesNative * nativeRate;
+            applyActivity(
+              chain,
+              all.map((t) => t.timestamp || "").concat(transfers.map((t) => t.timestamp || ""))
+            );
           }
         }
 
@@ -325,18 +317,13 @@ export async function buildFastFootprint(
         totalValueUsd += chain.nativeUsd || 0;
         chains.push(chain);
       } catch {
-        // keep empty chain so selector still has the network
         chains.push(chain);
       }
     })
   );
 
-  // imported token lookups (best-effort, short timeout)
   for (const ref of imported) {
     try {
-      const preset = presets.find((p) => p.id === ref.chainId);
-      if (!preset) continue;
-      // already have from balances? skip
       if (tokens.some((t) => t.chainId === ref.chainId && t.contract?.toLowerCase() === ref.contract.toLowerCase())) continue;
     } catch {
       /* ignore */
