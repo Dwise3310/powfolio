@@ -110,11 +110,19 @@ export type Writing = {
   id: string;
   user_id: string;
   title: string;
-  summary: string | null;
-  body: string | null;
+  /** Short blurb shown on cards / resume (DB + UI use this name). */
+  description: string | null;
+  /** Legacy alias some older paths used; prefer description. */
+  summary?: string | null;
+  body?: string | null;
   url: string | null;
-  cover_url: string | null;
-  platform: string | null;
+  /** Primary cover / thumbnail. */
+  thumbnail_url: string | null;
+  /** Optional second image for carousel. */
+  image_url_2?: string | null;
+  /** Legacy alias; prefer thumbnail_url. */
+  cover_url?: string | null;
+  platform?: string | null;
   published_at: string | null;
   tags: string[] | null;
   is_visible: boolean;
