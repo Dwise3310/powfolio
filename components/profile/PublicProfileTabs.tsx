@@ -240,16 +240,21 @@ export default function PublicProfileTabs({
             {writings.length === 0 ? <div className="card text-sm text-foreground-subtle">No technical writing or research yet.</div> : (
               <div className="tight-cards tight-cards-3">
                 {writings.map((w) => {
+                  const href = w.url ?? undefined;
                   const imgs = [w.thumbnail_url, w.image_url_2, siteLogo(w.url)].filter((u): u is string => !!u);
                   return (
                     <article key={w.id} className="card flex h-auto w-full flex-col overflow-hidden p-0 transition-all duration-200 hover:border-primary/40 hover:-translate-y-0.5 hover:shadow-md">
-                      {imgs.length > 0 && <TradeImageCarousel images={imgs} href={w.url} hideEmpty className="aspect-[16/10] w-full" />}
+                      {imgs.length > 0 && <TradeImageCarousel images={imgs} href={href} hideEmpty className="aspect-[16/10] w-full" />}
                       <div className="flex flex-col p-2.5 sm:p-3">
-                        <a href={w.url} target="_blank" rel="noopener noreferrer" className="font-medium text-primary hover:underline line-clamp-2 text-xs sm:text-sm">{w.title}</a>
+                        {href ? (
+                          <a href={href} target="_blank" rel="noopener noreferrer" className="font-medium text-primary hover:underline line-clamp-2 text-xs sm:text-sm">{w.title}</a>
+                        ) : (
+                          <span className="font-medium line-clamp-2 text-xs sm:text-sm">{w.title}</span>
+                        )}
                         {w.description && <p className="mt-1 text-[11px] sm:text-xs text-foreground-muted line-clamp-2">{w.description}</p>}
                         <div className="mt-2 flex items-center justify-between gap-2">
                           <div className="flex min-w-0 flex-wrap gap-1 text-[10px] text-foreground-subtle">{w.published_at && <span>{w.published_at}</span>}</div>
-                          <ShareButton title={w.title} url={w.url} />
+                          {href && <ShareButton title={w.title} url={href} />}
                         </div>
                       </div>
                     </article>
