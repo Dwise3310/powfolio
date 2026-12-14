@@ -57,6 +57,10 @@ function abs(url?: string | null) {
   return /^https?:\/\//i.test(v) ? v : `https://${v}`;
 }
 
+function writingBlurb(w: Writing) {
+  return w.description || w.summary || null;
+}
+
 export default async function DashboardResumePage() {
   const supabase = await createClient();
   const {
@@ -77,7 +81,7 @@ export default async function DashboardResumePage() {
   const skillList = normalizeSkills(p.skills);
   const work = Array.isArray(p.work_experience) ? (p.work_experience as WorkExperience[]) : [];
   const edu = uniqueEducation(Array.isArray(p.education) ? (p.education as Education[]) : []);
-  const writingItems = ((writings as Writing[]) ?? []).filter((w) => !looksLikeJunk(w.title, w.summary));
+  const writingItems = ((writings as Writing[]) ?? []).filter((w) => !looksLikeJunk(w.title, writingBlurb(w)));
   const projects = (community as CommunityItem[]) ?? [];
   const docs = (credentials as Credential[]) ?? [];
 
@@ -190,12 +194,14 @@ export default async function DashboardResumePage() {
                   <h2 className="resume-h2 mb-2 text-[11px] font-bold uppercase tracking-[0.18em]">Writing and research</h2>
                   <div className="resume-rule mb-3" />
                   <div className="space-y-2">
-                    {writingItems.slice(0, 8).map((w) => (
+                    {writingItems.slice(0, 8).map((w) => {
+                      const blurb = writingBlurb(w);
+                      return (
                       <div key={w.id}>
                         <p className="text-[13px] font-semibold">{w.url ? <a className="resume-link" href={abs(w.url)}>{w.title}</a> : w.title}{w.published_at ? <span className="resume-muted ml-2 text-[11px] font-normal text-zinc-500">{w.published_at}</span> : null}</p>
-                        {w.summary && <p className="resume-muted text-[12.5px] leading-relaxed text-zinc-600">{cleanPlainText(w.summary, 180)}</p>}
+                        {blurb && <p className="resume-muted text-[12.5px] leading-relaxed text-zinc-600">{cleanPlainText(blurb, 180)}</p>}
                       </div>
-                    ))}
+                    );})}
                   </div>
                 </section>
               )}
