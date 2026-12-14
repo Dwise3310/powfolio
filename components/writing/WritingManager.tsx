@@ -128,13 +128,13 @@ export default function WritingManager({ userId, username, initialItems }: { use
   function startEdit(item: Writing) {
     const next = {
       title: item.title,
-      url: item.url,
+      url: item.url ?? "",
       description: item.description ?? "",
       tags: (item.tags ?? []).join(", "),
       published_at: item.published_at ?? "",
       is_visible: item.is_visible,
-      thumbnail_url: item.thumbnail_url,
-      image_url_2: item.image_url_2,
+      thumbnail_url: item.thumbnail_url ?? null,
+      image_url_2: item.image_url_2 ?? null,
     };
     setEditingId(item.id);
     setError(null);
