@@ -57,32 +57,34 @@ function emptyChain(base: Partial<OnchainChain> & { id: string; name: string }):
   return {
     id: base.id,
     name: base.name,
+    explorer: base.explorer || "",
     balance: base.balance || "0",
     nativeSymbol: base.nativeSymbol || "ETH",
-    nativeUsd: base.nativeUsd || 0,
-    txCount: 0,
-    transferCount: 0,
-    uniqueContracts: 0,
-    uniqueTokens: 0,
-    tokenTrades: 0,
-    nftMints: 0,
-    contractsDeployed: 0,
-    volumeUsd: 0,
-    feesUsd: 0,
-    lastTx: null,
-    firstTx: null,
-    walletAgeDays: 0,
-    activeDays: 0,
-    activeWeeks: 0,
-    activeMonths: 0,
-    activityDays: [],
-    activityCounts: {},
-    activityKinds: {},
-    activityMethods: {},
-    hasHoldings: false,
+    nativeUsd: base.nativeUsd ?? 0,
+    txCount: base.txCount ?? 0,
+    transferCount: base.transferCount ?? 0,
+    uniqueContracts: base.uniqueContracts ?? 0,
+    uniqueTokens: base.uniqueTokens ?? 0,
+    tokenTrades: base.tokenTrades ?? 0,
+    nftMints: base.nftMints ?? 0,
+    contractsDeployed: base.contractsDeployed ?? 0,
+    volumeUsd: base.volumeUsd ?? 0,
+    feesUsd: base.feesUsd ?? 0,
+    lastTx: base.lastTx ?? null,
+    firstTx: base.firstTx ?? null,
+    walletAgeDays: base.walletAgeDays ?? 0,
+    activeDays: base.activeDays ?? 0,
+    activeWeeks: base.activeWeeks ?? 0,
+    activeMonths: base.activeMonths ?? 0,
+    activityDays: base.activityDays ?? [],
+    activityCounts: base.activityCounts ?? {},
+    activityKinds: base.activityKinds ?? {},
+    activityMethods: base.activityMethods ?? {},
+    hasHoldings: base.hasHoldings ?? false,
     imported: !!base.imported,
-    ...base,
-  };
+    ...(base.tokenCount !== undefined ? { tokenCount: base.tokenCount } : {}),
+    ...(base.interacted !== undefined ? { interacted: base.interacted } : {}),
+  } as OnchainChain;
 }
 
 async function withBudget<T>(task: Promise<T>, fallback: T, ms = CHAIN_BUDGET_MS): Promise<T> {
@@ -195,7 +197,12 @@ export async function loadOnchainFootprintFast(
   await Promise.all(
     presets.map(async (preset) => {
       const host = preset.host;
-      const chain = emptyChain({ id: preset.id, name: preset.name, nativeSymbol: preset.native });
+      const chain = emptyChain({
+        id: preset.id,
+        name: preset.name,
+        nativeSymbol: preset.native,
+        explorer: host ? `${host}/address/` : "",
+      });
 
       try {
         const [addrInfo, counters, tokenBals, txPage, xferPage, nftPage] = await withBudget(
