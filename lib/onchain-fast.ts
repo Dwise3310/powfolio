@@ -10,20 +10,31 @@ import {
   formatUnits,
   toNumber,
 } from "@/lib/onchain";
-import { nativePriceUsd } from "@/lib/chain-rpc";
+import { hydrateCustomChain, resolveBlockscoutHost } from "@/lib/blockscout-host";
+import { nativePriceUsd, rpcCall } from "@/lib/chain-rpc";
 
 const CHAIN_BUDGET_MS = 12000;
 const ZERO = "0x0000000000000000000000000000000000000000";
 
-/** Always a finite number for USD math (never null/undefined/NaN). */
 function num(v: unknown): number {
   const n = typeof v === "number" ? v : toNumber(v as string | number | null | undefined);
   return Number.isFinite(n as number) ? (n as number) : 0;
 }
 
+function isSolanaAddress(value: string) {
+  return /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(value) && !value.startsWith("0x");
+}
+
 type TokenItem = {
   value?: string;
-  token?: { address_hash?: string; symbol?: string; name?: string; decimals?: string; exchange_rate?: string | number | null; type?: string };
+  token?: {
+    address_hash?: string;
+    symbol?: string;
+    name?: string;
+    decimals?: string;
+    exchange_rate?: string | number | null;
+    type?: string;
+  };
 };
 
 type TxItem = {
@@ -167,36 +178,157 @@ export function sumNativeFlow(txs: TxItem[]) {
   return { volumeNative, feesNative };
 }
 
+async function solanaRpc(rpc: string, method: string, params: unknown[]) {
+  try {
+    const res = await fetch(rpc, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+      signal: AbortSignal.timeout(9000),
+    });
+    if (!res.ok) return null;
+    const json = (await res.json()) as { result?: unknown };
+    return json.result ?? null;
+  } catch {
+    return null;
+  }
+}
+
+async function loadSolanaChain(
+  address: string,
+  rpc: string,
+  imported: boolean
+): Promise<OnchainChain> {
+  const chain = emptyChain({
+    id: "solana",
+    name: "Solana",
+    nativeSymbol: "SOL",
+    explorer: `https://solscan.io/account/${address}`,
+    imported,
+  });
+  if (!isSolanaAddress(address)) return chain;
+
+  const rate = num(await withBudget(nativePriceUsd("SOL"), 0, 4000));
+  const [balRes, sigs] = await Promise.all([
+    solanaRpc(rpc, "getBalance", [address]),
+    solanaRpc(rpc, "getSignaturesForAddress", [address, { limit: 50 }]),
+  ]);
+
+  const lamports =
+    typeof balRes === "object" && balRes && "value" in (balRes as object)
+      ? Number((balRes as { value?: number }).value || 0)
+      : typeof balRes === "number"
+        ? balRes
+        : 0;
+  const sol = lamports / 1e9;
+  chain.balance = String(sol);
+  chain.nativeUsd = sol * rate;
+  chain.hasHoldings = sol > 0;
+
+  const list = Array.isArray(sigs) ? sigs : [];
+  chain.txCount = list.length;
+  chain.transferCount = list.length;
+  const stamps: string[] = [];
+  for (const s of list as Array<{ blockTime?: number | null }>) {
+    if (s?.blockTime) stamps.push(new Date(s.blockTime * 1000).toISOString());
+  }
+  if (stamps.length) {
+    chain.firstTx = stamps[stamps.length - 1] || null;
+    chain.lastTx = stamps[0] || null;
+    if (chain.firstTx) {
+      chain.walletAgeDays = Math.max(
+        1,
+        Math.round((Date.now() - new Date(chain.firstTx).getTime()) / 86400000)
+      );
+    }
+    applyActivity(chain, stamps);
+  }
+  chain.interacted = chain.txCount > 0 || chain.hasHoldings || imported;
+  return chain;
+}
+
+type Preset = {
+  id: string;
+  name: string;
+  host: string;
+  native: string;
+  chainId?: number;
+  rpc?: string;
+  imported?: boolean;
+  kind?: "evm" | "solana";
+};
+
 export async function loadOnchainFootprintFast(
   address: string,
   customChains: CustomChainInput[] = [],
   importedTokens: ImportedTokenRef[] = [],
   opts: { deep?: boolean } = {}
 ): Promise<OnchainFootprint | null> {
-  if (!isAddress(address)) return null;
+  const addr = address.trim();
+  const evm = isAddress(addr);
+  const sol = isSolanaAddress(addr);
+  if (!evm && !sol) return null;
 
-  const custom = customChains || [];
+  const custom = (customChains || []).map(hydrateCustomChain);
   const imported = importedTokens || [];
 
-  const presets: Array<{ id: string; name: string; host: string; native: string; chainId?: number }> = [
-    { id: "ethereum", name: "Ethereum", host: "https://eth.blockscout.com", native: "ETH", chainId: 1 },
-    { id: "base", name: "Base", host: "https://base.blockscout.com", native: "ETH", chainId: 8453 },
-    { id: "arbitrum", name: "Arbitrum", host: "https://arbitrum.blockscout.com", native: "ETH", chainId: 42161 },
-    { id: "optimism", name: "Optimism", host: "https://optimism.blockscout.com", native: "ETH", chainId: 10 },
-    { id: "polygon", name: "Polygon", host: "https://polygon.blockscout.com", native: "POL", chainId: 137 },
-    { id: "bsc", name: "BNB Chain", host: "https://bsc.blockscout.com", native: "BNB", chainId: 56 },
-  ];
+  const presets: Preset[] = evm
+    ? [
+        { id: "ethereum", name: "Ethereum", host: "https://eth.blockscout.com", native: "ETH", chainId: 1 },
+        { id: "base", name: "Base", host: "https://base.blockscout.com", native: "ETH", chainId: 8453 },
+        { id: "arbitrum", name: "Arbitrum", host: "https://arbitrum.blockscout.com", native: "ETH", chainId: 42161 },
+        { id: "optimism", name: "Optimism", host: "https://optimism.blockscout.com", native: "ETH", chainId: 10 },
+        { id: "polygon", name: "Polygon", host: "https://polygon.blockscout.com", native: "POL", chainId: 137 },
+        { id: "bsc", name: "BNB Chain", host: "https://bsc.blockscout.com", native: "BNB", chainId: 56 },
+      ]
+    : [];
 
   for (const c of custom) {
-    if (!c.rpc && !c.host) continue;
     const id = (c.id || c.name || "custom").toLowerCase().replace(/\s+/g, "-");
-    if (presets.some((p) => p.id === id)) continue;
+    const isSolChain = /solana/i.test(c.name || "") || id === "solana";
+    if (isSolChain) {
+      if (presets.some((p) => p.id === "solana")) continue;
+      presets.push({
+        id: "solana",
+        name: "Solana",
+        host: "",
+        native: "SOL",
+        rpc: c.rpc || "https://api.mainnet-beta.solana.com",
+        imported: true,
+        kind: "solana",
+      });
+      continue;
+    }
+    if (!evm) continue;
+    if (!c.rpc && !c.host && !resolveBlockscoutHost(c)) continue;
+    if (presets.some((p) => p.id === id || p.chainId === Number(c.chainId || -1))) {
+      // Upgrade existing preset with user RPC if missing
+      const hit = presets.find((p) => p.id === id || p.chainId === Number(c.chainId || -1));
+      if (hit && c.rpc) hit.rpc = c.rpc;
+      continue;
+    }
+    const host = resolveBlockscoutHost(c) || (c.host || "").replace(/\/$/, "");
     presets.push({
       id,
       name: c.name || id,
-      host: (c.host || "").replace(/\/$/, ""),
+      host,
       native: c.native || "ETH",
       chainId: c.chainId,
+      rpc: c.rpc,
+      imported: true,
+      kind: "evm",
+    });
+  }
+
+  // Auto-include Solana row when address is base58 even without custom entry
+  if (sol && !presets.some((p) => p.id === "solana")) {
+    presets.push({
+      id: "solana",
+      name: "Solana",
+      host: "",
+      native: "SOL",
+      rpc: "https://api.mainnet-beta.solana.com",
+      kind: "solana",
     });
   }
 
@@ -208,39 +340,87 @@ export async function loadOnchainFootprintFast(
 
   await Promise.all(
     presets.map(async (preset) => {
+      if (preset.kind === "solana" || preset.id === "solana") {
+        const solChain = await loadSolanaChain(
+          addr,
+          preset.rpc || "https://api.mainnet-beta.solana.com",
+          !!preset.imported
+        );
+        totalTx += solChain.txCount;
+        totalTransfers += solChain.transferCount;
+        totalValueUsd += num(solChain.nativeUsd);
+        chains.push(solChain);
+        return;
+      }
+
+      if (!evm) return;
+
       const host = preset.host;
       const chain = emptyChain({
         id: preset.id,
         name: preset.name,
         nativeSymbol: preset.native,
-        explorer: host ? `${host}/address/` : "",
+        explorer: host ? `${host}/address/` : preset.rpc ? "" : "",
+        imported: !!preset.imported,
       });
 
       try {
         const [addrInfo, counters, tokenBals, txPage, xferPage, nftPage] = await withBudget(
           Promise.all([
             host
-              ? (getJson(`${host}/api/v2/addresses/${address}`, 8000) as Promise<{
+              ? (getJson(`${host}/api/v2/addresses/${addr}`, 8000) as Promise<{
                   coin_balance?: string;
                   exchange_rate?: string | number | null;
                 } | null>)
               : Promise.resolve(null),
             host
-              ? (getJson(`${host}/api/v2/addresses/${address}/counters`, 8000) as Promise<{
+              ? (getJson(`${host}/api/v2/addresses/${addr}/counters`, 8000) as Promise<{
                   transactions_count?: string;
                   token_transfers_count?: string;
-                  gas_usage_count?: string;
                 } | null>)
               : Promise.resolve(null),
             host
-              ? (getJson(`${host}/api/v2/addresses/${address}/token-balances`, 8000) as Promise<TokenItem[] | null>)
+              ? (getJson(`${host}/api/v2/addresses/${addr}/token-balances`, 8000) as Promise<
+                  TokenItem[] | null
+                >)
               : Promise.resolve(null),
-            host ? getJson(`${host}/api/v2/addresses/${address}/transactions`, 8000) : Promise.resolve(null),
-            host ? getJson(`${host}/api/v2/addresses/${address}/token-transfers`, 8000) : Promise.resolve(null),
-            host ? getJson(`${host}/api/v2/addresses/${address}/nft`, 8000) : Promise.resolve(null),
+            host ? getJson(`${host}/api/v2/addresses/${addr}/transactions`, 8000) : Promise.resolve(null),
+            host
+              ? getJson(`${host}/api/v2/addresses/${addr}/token-transfers`, 8000)
+              : Promise.resolve(null),
+            host ? getJson(`${host}/api/v2/addresses/${addr}/nft`, 8000) : Promise.resolve(null),
           ]),
           [null, null, null, null, null, null] as const
         );
+
+        // RPC fallback when Blockscout is empty / missing (external chains)
+        if (preset.rpc && isAddress(addr)) {
+          const needRpc =
+            !addrInfo?.coin_balance ||
+            !counters ||
+            Number(counters.transactions_count || 0) === 0;
+          if (needRpc) {
+            const [balHex, nonceHex] = await Promise.all([
+              rpcCall(preset.rpc, "eth_getBalance", [addr, "latest"]),
+              rpcCall(preset.rpc, "eth_getTransactionCount", [addr, "latest"]),
+            ]);
+            if (typeof balHex === "string") {
+              try {
+                const bal = formatUnits(BigInt(balHex).toString(), 18);
+                if (num(bal) > num(chain.balance)) chain.balance = bal;
+              } catch {
+                /* ignore */
+              }
+            }
+            if (typeof nonceHex === "string") {
+              try {
+                chain.txCount = Math.max(chain.txCount, Number(BigInt(nonceHex)));
+              } catch {
+                /* ignore */
+              }
+            }
+          }
+        }
 
         const nativeRate = num(await withBudget(nativePriceUsd(preset.native), 0, 4000));
 
@@ -249,15 +429,29 @@ export async function loadOnchainFootprintFast(
           chain.balance = bal;
           const rate = num(toNumber(addrInfo.exchange_rate)) || nativeRate;
           chain.nativeUsd = num(bal) * rate;
+        } else if (num(chain.balance) > 0 && nativeRate > 0) {
+          chain.nativeUsd = num(chain.balance) * nativeRate;
         }
 
         if (counters) {
-          chain.txCount = Number(counters.transactions_count || 0) || 0;
+          chain.txCount = Math.max(chain.txCount, Number(counters.transactions_count || 0) || 0);
           chain.transferCount = Number(counters.token_transfers_count || 0) || 0;
         }
 
-        const txs: TxItem[] = Array.isArray((txPage as any)?.items) ? (txPage as any).items : [];
-        const transfers: TransferItem[] = Array.isArray((xferPage as any)?.items) ? (xferPage as any).items : [];
+        // Polygon / sparse explorers: page more txs when counters blank
+        let txs: TxItem[] = Array.isArray((txPage as any)?.items) ? (txPage as any).items : [];
+        if (host && (chain.txCount === 0 || txs.length < 10)) {
+          const paged = await withBudget(
+            getPagedItems<TxItem>(`${host}/api/v2/addresses/${addr}/transactions`, 3),
+            [] as TxItem[],
+            7000
+          );
+          if (paged.length > txs.length) txs = paged;
+        }
+
+        const transfers: TransferItem[] = Array.isArray((xferPage as any)?.items)
+          ? (xferPage as any).items
+          : [];
         const nfts: NftItem[] = Array.isArray((nftPage as any)?.items)
           ? (nftPage as any).items
           : Array.isArray(nftPage)
@@ -265,6 +459,7 @@ export async function loadOnchainFootprintFast(
             : [];
 
         if (txs.length) {
+          chain.txCount = Math.max(chain.txCount, txs.length);
           const first = txs[txs.length - 1]?.timestamp;
           const last = txs[0]?.timestamp;
           chain.firstTx = first || null;
@@ -277,7 +472,6 @@ export async function loadOnchainFootprintFast(
           const contracts = new Set<string>();
           for (const t of txs) {
             if (t.to?.hash && t.to.hash !== ZERO) contracts.add(t.to.hash.toLowerCase());
-            if (t.method) contracts.add((t.to?.hash || "").toLowerCase());
           }
           chain.uniqueContracts = contracts.size;
 
@@ -316,7 +510,7 @@ export async function loadOnchainFootprintFast(
         chain.valuedTokenCount = valued;
         chain.tokenTrades = transfers.length;
         chain.hasHoldings = num(chain.balance) > 0 || bals.length > 0;
-        chain.nftMints = countNfts(transfers, nfts, address);
+        chain.nftMints = countNfts(transfers, nfts, addr);
         chain.interacted =
           chain.txCount > 0 || chain.transferCount > 0 || chain.hasHoldings || chain.imported;
 
@@ -327,9 +521,9 @@ export async function loadOnchainFootprintFast(
 
         if (opts.deep && host && chain.txCount > txs.length) {
           const extraTxs = await withBudget(
-            getPagedItems<TxItem>(`${host}/api/v2/addresses/${address}/transactions`, 2),
+            getPagedItems<TxItem>(`${host}/api/v2/addresses/${addr}/transactions`, 4),
             [] as TxItem[],
-            6000
+            8000
           );
           if (extraTxs.length) {
             const all = [...txs, ...extraTxs];
@@ -353,18 +547,11 @@ export async function loadOnchainFootprintFast(
     })
   );
 
-  for (const ref of imported) {
-    try {
-      if (tokens.some((t) => t.chainId === ref.chainId && t.contract?.toLowerCase() === ref.contract.toLowerCase())) continue;
-    } catch {
-      /* ignore */
-    }
-  }
-
+  void imported;
   totalValueUsd += tokens.reduce((s, t) => s + num(t.usdValue), 0);
 
   return {
-    address,
+    address: addr,
     ens: null,
     chains,
     tokens,
@@ -376,10 +563,12 @@ export async function loadOnchainFootprintFast(
     totalVolumeUsd: chains.reduce((sum, c) => sum + num(c.volumeUsd), 0),
     totalFeesUsd: chains.reduce((sum, c) => sum + num(c.feesUsd), 0),
     totalValueUsd,
-    explorers: [
-      { label: "Etherscan", href: `https://etherscan.io/address/${address}` },
-      { label: "Arkham", href: `https://arkm.com/explorer/address/${address}` },
-      { label: "DeBank", href: `https://debank.com/profile/${address}` },
-    ],
+    explorers: evm
+      ? [
+          { label: "Etherscan", href: `https://etherscan.io/address/${addr}` },
+          { label: "Arkham", href: `https://arkm.com/explorer/address/${addr}` },
+          { label: "DeBank", href: `https://debank.com/profile/${addr}` },
+        ]
+      : [{ label: "Solscan", href: `https://solscan.io/account/${addr}` }],
   };
 }
