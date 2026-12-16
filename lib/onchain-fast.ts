@@ -1,18 +1,16 @@
-import { type DefiProtocol } from "@/lib/defi";
 import {
   type CustomChainInput,
   type ImportedTokenRef,
   type OnchainChain,
   type OnchainFootprint,
   type OnchainToken,
-  mergeChains,
   getJson,
   getPagedItems,
   isAddress,
   formatUnits,
   toNumber,
 } from "@/lib/onchain";
-import { nativePriceUsd, readErc20, rpcCall } from "@/lib/chain-rpc";
+import { nativePriceUsd } from "@/lib/chain-rpc";
 
 const CHAIN_BUDGET_MS = 12000;
 const ZERO = "0x0000000000000000000000000000000000000000";
@@ -59,6 +57,12 @@ type NftItem = {
   metadata?: { name?: string; image?: string; image_url?: string } | null;
 };
 
+function tokenHref(host: string, contract: string) {
+  const base = (host || "").replace(/\/$/, "");
+  if (!base) return `https://etherscan.io/token/${contract}`;
+  return `${base}/token/${contract}`;
+}
+
 function emptyChain(base: Partial<OnchainChain> & { id: string; name: string }): OnchainChain {
   return {
     id: base.id,
@@ -69,6 +73,8 @@ function emptyChain(base: Partial<OnchainChain> & { id: string; name: string }):
     nativeUsd: base.nativeUsd ?? 0,
     txCount: base.txCount ?? 0,
     transferCount: base.transferCount ?? 0,
+    tokenCount: base.tokenCount ?? 0,
+    valuedTokenCount: base.valuedTokenCount ?? 0,
     uniqueContracts: base.uniqueContracts ?? 0,
     uniqueTokens: base.uniqueTokens ?? 0,
     tokenTrades: base.tokenTrades ?? 0,
@@ -87,10 +93,9 @@ function emptyChain(base: Partial<OnchainChain> & { id: string; name: string }):
     activityKinds: base.activityKinds ?? {},
     activityMethods: base.activityMethods ?? {},
     hasHoldings: base.hasHoldings ?? false,
+    interacted: base.interacted ?? false,
     imported: !!base.imported,
-    ...(base.tokenCount !== undefined ? { tokenCount: base.tokenCount } : {}),
-    ...(base.interacted !== undefined ? { interacted: base.interacted } : {}),
-  } as OnchainChain;
+  };
 }
 
 async function withBudget<T>(task: Promise<T>, fallback: T, ms = CHAIN_BUDGET_MS): Promise<T> {
@@ -141,7 +146,7 @@ export function applyActivity(chain: OnchainChain, stamps: string[]) {
 }
 
 export function countNfts(transfers: TransferItem[], nftItems: NftItem[], address: string) {
-  const addr = address.toLowerCase();
+  void address;
   let mints = 0;
   for (const tr of transfers) {
     const type = `${tr.token?.type || ""} ${tr.type || ""}`.toUpperCase();
@@ -198,6 +203,7 @@ export async function loadOnchainFootprintFast(
   const chains: OnchainChain[] = [];
   const tokens: OnchainToken[] = [];
   let totalTx = 0;
+  let totalTransfers = 0;
   let totalValueUsd = 0;
 
   await Promise.all(
@@ -252,7 +258,11 @@ export async function loadOnchainFootprintFast(
 
         const txs: TxItem[] = Array.isArray((txPage as any)?.items) ? (txPage as any).items : [];
         const transfers: TransferItem[] = Array.isArray((xferPage as any)?.items) ? (xferPage as any).items : [];
-        const nfts: NftItem[] = Array.isArray((nftPage as any)?.items) ? (nftPage as any).items : Array.isArray(nftPage) ? (nftPage as NftItem[]) : [];
+        const nfts: NftItem[] = Array.isArray((nftPage as any)?.items)
+          ? (nftPage as any).items
+          : Array.isArray(nftPage)
+            ? (nftPage as NftItem[])
+            : [];
 
         if (txs.length) {
           const first = txs[txs.length - 1]?.timestamp;
@@ -278,6 +288,7 @@ export async function loadOnchainFootprintFast(
 
         const bals = Array.isArray(tokenBals) ? tokenBals : [];
         const tokenSet = new Set<string>();
+        let valued = 0;
         for (const item of bals) {
           const tok = item.token;
           if (!tok?.address_hash) continue;
@@ -285,23 +296,29 @@ export async function loadOnchainFootprintFast(
           const bal = formatUnits(item.value || "0", decimals);
           const rate = num(tok.exchange_rate);
           const usdVal = num(bal) * rate;
-          tokenSet.add(tok.address_hash.toLowerCase());
+          const contract = tok.address_hash;
+          tokenSet.add(contract.toLowerCase());
+          if (usdVal >= 0.5) valued += 1;
           tokens.push({
             chainId: preset.id,
             chain: preset.name,
-            contract: tok.address_hash,
+            contract,
             symbol: tok.symbol || "???",
             name: tok.name || tok.symbol || "Unknown",
             balance: bal,
+            href: tokenHref(host, contract),
             usdValue: usdVal,
             isDust: usdVal > 0 && usdVal < 0.5,
-            decimals,
           });
         }
         chain.uniqueTokens = tokenSet.size;
+        chain.tokenCount = tokenSet.size;
+        chain.valuedTokenCount = valued;
         chain.tokenTrades = transfers.length;
         chain.hasHoldings = num(chain.balance) > 0 || bals.length > 0;
         chain.nftMints = countNfts(transfers, nfts, address);
+        chain.interacted =
+          chain.txCount > 0 || chain.transferCount > 0 || chain.hasHoldings || chain.imported;
 
         const stamps: string[] = [];
         for (const t of txs) if (t.timestamp) stamps.push(t.timestamp);
@@ -310,7 +327,7 @@ export async function loadOnchainFootprintFast(
 
         if (opts.deep && host && chain.txCount > txs.length) {
           const extraTxs = await withBudget(
-            getPagedItems<TxItem>(`${host}/api/v2/addresses/${address}/transactions`, 2, 8000),
+            getPagedItems<TxItem>(`${host}/api/v2/addresses/${address}/transactions`, 2),
             [] as TxItem[],
             6000
           );
@@ -327,6 +344,7 @@ export async function loadOnchainFootprintFast(
         }
 
         totalTx += chain.txCount;
+        totalTransfers += chain.transferCount;
         totalValueUsd += num(chain.nativeUsd);
         chains.push(chain);
       } catch {
@@ -348,9 +366,14 @@ export async function loadOnchainFootprintFast(
   return {
     address,
     ens: null,
-    chains: mergeChains(chains),
+    chains,
     tokens,
+    protocols: [],
     totalTx,
+    totalTransfers,
+    activeChains: chains.filter((c) => c.interacted).length,
+    holdingChains: chains.filter((c) => c.hasHoldings).length,
+    totalVolumeUsd: chains.reduce((sum, c) => sum + num(c.volumeUsd), 0),
     totalFeesUsd: chains.reduce((sum, c) => sum + num(c.feesUsd), 0),
     totalValueUsd,
     explorers: [
