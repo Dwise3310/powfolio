@@ -17,6 +17,12 @@ import { nativePriceUsd, readErc20, rpcCall } from "@/lib/chain-rpc";
 const CHAIN_BUDGET_MS = 12000;
 const ZERO = "0x0000000000000000000000000000000000000000";
 
+/** Always a finite number for USD math (never null/undefined/NaN). */
+function num(v: unknown): number {
+  const n = typeof v === "number" ? v : toNumber(v as string | number | null | undefined);
+  return Number.isFinite(n as number) ? (n as number) : 0;
+}
+
 type TokenItem = {
   value?: string;
   token?: { address_hash?: string; symbol?: string; name?: string; decimals?: string; exchange_rate?: string | number | null; type?: string };
@@ -150,8 +156,8 @@ export function sumNativeFlow(txs: TxItem[]) {
   let volumeNative = 0;
   let feesNative = 0;
   for (const t of txs) {
-    volumeNative += toNumber(formatUnits(t.value || "0", 18));
-    feesNative += toNumber(formatUnits(t.fee?.value || "0", 18));
+    volumeNative += num(formatUnits(t.value || "0", 18));
+    feesNative += num(formatUnits(t.fee?.value || "0", 18));
   }
   return { volumeNative, feesNative };
 }
@@ -230,13 +236,13 @@ export async function loadOnchainFootprintFast(
           [null, null, null, null, null, null] as const
         );
 
-        const nativeRate = await withBudget(nativePriceUsd(preset.native), 0, 4000);
+        const nativeRate = num(await withBudget(nativePriceUsd(preset.native), 0, 4000));
 
         if (addrInfo?.coin_balance) {
           const bal = formatUnits(addrInfo.coin_balance, 18);
           chain.balance = bal;
-          const rate = toNumber(addrInfo.exchange_rate) || nativeRate;
-          chain.nativeUsd = toNumber(bal) * rate;
+          const rate = num(toNumber(addrInfo.exchange_rate)) || nativeRate;
+          chain.nativeUsd = num(bal) * rate;
         }
 
         if (counters) {
@@ -277,8 +283,8 @@ export async function loadOnchainFootprintFast(
           if (!tok?.address_hash) continue;
           const decimals = Number(tok.decimals || 18) || 18;
           const bal = formatUnits(item.value || "0", decimals);
-          const rate = toNumber(tok.exchange_rate);
-          const usdVal = toNumber(bal) * rate;
+          const rate = num(tok.exchange_rate);
+          const usdVal = num(bal) * rate;
           tokenSet.add(tok.address_hash.toLowerCase());
           tokens.push({
             chainId: preset.id,
@@ -294,7 +300,7 @@ export async function loadOnchainFootprintFast(
         }
         chain.uniqueTokens = tokenSet.size;
         chain.tokenTrades = transfers.length;
-        chain.hasHoldings = toNumber(chain.balance) > 0 || bals.length > 0;
+        chain.hasHoldings = num(chain.balance) > 0 || bals.length > 0;
         chain.nftMints = countNfts(transfers, nfts, address);
 
         const stamps: string[] = [];
@@ -321,7 +327,7 @@ export async function loadOnchainFootprintFast(
         }
 
         totalTx += chain.txCount;
-        totalValueUsd += chain.nativeUsd || 0;
+        totalValueUsd += num(chain.nativeUsd);
         chains.push(chain);
       } catch {
         chains.push(chain);
@@ -337,7 +343,7 @@ export async function loadOnchainFootprintFast(
     }
   }
 
-  totalValueUsd += tokens.reduce((s, t) => s + (t.usdValue || 0), 0);
+  totalValueUsd += tokens.reduce((s, t) => s + num(t.usdValue), 0);
 
   return {
     address,
@@ -345,7 +351,7 @@ export async function loadOnchainFootprintFast(
     chains: mergeChains(chains),
     tokens,
     totalTx,
-    totalFeesUsd: chains.reduce((sum, c) => sum + (c.feesUsd || 0), 0),
+    totalFeesUsd: chains.reduce((sum, c) => sum + num(c.feesUsd), 0),
     totalValueUsd,
     explorers: [
       { label: "Etherscan", href: `https://etherscan.io/address/${address}` },
