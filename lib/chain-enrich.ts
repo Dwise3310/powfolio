@@ -7,14 +7,18 @@ import {
   isAddress,
   toNumber,
 } from "@/lib/onchain";
-import { blockscoutHostFor } from "@/lib/blockscout-host";
+import { blockscoutHostFor, hydrateCustomChain } from "@/lib/blockscout-host";
 import { kiiLcds, kiiRpcs, loadBankBalances, loadCosmosTxActivity, nativePriceUsd, rpcCall } from "@/lib/chain-rpc";
 import { applyActivity, countNfts, sumNativeFlow } from "@/lib/onchain-fast";
 import { classifyTx, mergeActivity, tallyActivity } from "@/lib/onchain-activity";
 
 export function normalizeExtraChains(extra: CustomChainInput[]): CustomChainInput[] {
-  return extra.map((c) => {
-    const isKii = /kii/i.test(c.name || "") || (c.id || "").toLowerCase() === "kiichain" || Number(c.chainId) === 1783;
+  return extra.map((raw) => {
+    const c = hydrateCustomChain(raw);
+    const isKii =
+      /kii/i.test(c.name || "") ||
+      (c.id || "").toLowerCase() === "kiichain" ||
+      Number(c.chainId) === 1783;
     if (!isKii) return c;
     return {
       ...c,
@@ -44,6 +48,9 @@ export async function enrichFootprint(
     data.chains.map(async (chain) => {
       try {
         const isKii = /kii/i.test(chain.name) || chain.id === "kiichain";
+        const isSol = /solana/i.test(chain.name) || chain.id === "solana";
+        if (isSol) return; // Solana filled in load path; skip EVM enrich
+
         const extraMatch = extra.find(
           (c) =>
             (c.id || "").toLowerCase() === chain.id ||
@@ -71,13 +78,15 @@ export async function enrichFootprint(
               ])
             : Promise.resolve([null, null] as const),
           isKii ? loadBankBalances(kiiLcds(), data.address, "kii") : Promise.resolve([]),
-          isKii ? loadCosmosTxActivity(kiiLcds(), data.address, "kii") : Promise.resolve({
-            txCount: 0,
-            volumeNative: 0,
-            firstTx: null as string | null,
-            lastTx: null as string | null,
-            days: [] as string[],
-          }),
+          isKii
+            ? loadCosmosTxActivity(kiiLcds(), data.address, "kii")
+            : Promise.resolve({
+                txCount: 0,
+                volumeNative: 0,
+                firstTx: null as string | null,
+                lastTx: null as string | null,
+                days: [] as string[],
+              }),
           host && needVolume
             ? getPagedItems<{
                 value?: string;
@@ -88,7 +97,7 @@ export async function enrichFootprint(
                 method?: string | null;
                 created_contract?: { hash?: string } | null;
                 transaction_types?: string[] | null;
-              }>(`${host}/api/v2/addresses/${data.address}/transactions`, 3)
+              }>(`${host}/api/v2/addresses/${data.address}/transactions`, 5)
             : Promise.resolve([]),
         ]);
 
@@ -118,10 +127,17 @@ export async function enrichFootprint(
         if (activity.txCount) {
           chain.txCount = Math.max(chain.txCount, activity.txCount);
           chain.transferCount = Math.max(chain.transferCount, activity.txCount);
-          if (activity.firstTx) chain.firstTx = chain.firstTx && chain.firstTx < activity.firstTx ? chain.firstTx : activity.firstTx;
-          if (activity.lastTx) chain.lastTx = chain.lastTx && chain.lastTx > activity.lastTx ? chain.lastTx : activity.lastTx;
+          if (activity.firstTx)
+            chain.firstTx =
+              chain.firstTx && chain.firstTx < activity.firstTx ? chain.firstTx : activity.firstTx;
+          if (activity.lastTx)
+            chain.lastTx =
+              chain.lastTx && chain.lastTx > activity.lastTx ? chain.lastTx : activity.lastTx;
           applyActivity(chain, activity.days);
-          mergeActivity(chain, tallyActivity(activity.days.map((day) => ({ timestamp: day, kind: "Transaction" }))));
+          mergeActivity(
+            chain,
+            tallyActivity(activity.days.map((day) => ({ timestamp: day, kind: "Transaction" })))
+          );
           if (rate && activity.volumeNative > 0 && chain.volumeUsd === 0) {
             chain.volumeUsd = activity.volumeNative * rate;
           }
@@ -138,7 +154,11 @@ export async function enrichFootprint(
             chain,
             tallyActivity(txs.map((tx) => ({ timestamp: tx.timestamp, kind: classifyTx(tx) })))
           );
-          const deployed = txs.filter((tx) => (!!tx.created_contract || !tx.to?.hash) && (tx.from?.hash || "").toLowerCase() === data.address).length;
+          const deployed = txs.filter(
+            (tx) =>
+              (!!tx.created_contract || !tx.to?.hash) &&
+              (tx.from?.hash || "").toLowerCase() === data.address
+          ).length;
           chain.contractsDeployed = Math.max(chain.contractsDeployed, deployed);
           const contracts = new Set(
             txs.map((tx) => (tx.to?.hash || "").toLowerCase()).filter((h) => h && h !== data.address)
@@ -157,7 +177,7 @@ export async function enrichFootprint(
               to?: { hash?: string } | null;
               token_id?: string;
               total?: { token_id?: string };
-            }>(`${host}/api/v2/addresses/${data.address}/token-transfers`, 2),
+            }>(`${host}/api/v2/addresses/${data.address}/token-transfers`, 3),
           ]);
           const nftItems = Array.isArray(nftJson)
             ? nftJson
@@ -172,11 +192,19 @@ export async function enrichFootprint(
         chain.balance = qty > 0 ? String(qty) : chain.balance;
         if (rate && qty > 0) chain.nativeUsd = qty * rate;
         if (chain.firstTx && !chain.walletAgeDays) {
-          chain.walletAgeDays = Math.max(1, Math.round((Date.now() - new Date(chain.firstTx).getTime()) / 86400000));
+          chain.walletAgeDays = Math.max(
+            1,
+            Math.round((Date.now() - new Date(chain.firstTx).getTime()) / 86400000)
+          );
         }
         applyActivity(chain, chain.activityDays || []);
-        chain.hasHoldings = qty > 0 || chain.tokenCount > 0 || chain.nftMints > 0 || data.tokens.some((t) => t.chainId === chain.id);
-        chain.interacted = chain.txCount > 0 || chain.transferCount > 0 || chain.hasHoldings || chain.imported;
+        chain.hasHoldings =
+          qty > 0 ||
+          chain.tokenCount > 0 ||
+          chain.nftMints > 0 ||
+          data.tokens.some((t) => t.chainId === chain.id);
+        chain.interacted =
+          chain.txCount > 0 || chain.transferCount > 0 || chain.hasHoldings || chain.imported;
       } catch {
         // Leave this chain as returned by loadOnchainFootprint; do not fail the whole footprint.
       }
