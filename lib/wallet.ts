@@ -14,6 +14,15 @@ function injectedProvider() {
   ).ethereum;
 }
 
+export function isEvmAddress(value: string) {
+  return /^0x[a-fA-F0-9]{40}$/.test(value.trim());
+}
+
+export function isSolanaAddress(value: string) {
+  const v = value.trim();
+  return /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(v) && !v.startsWith("0x");
+}
+
 export async function connectEthereumWallet(): Promise<string> {
   if (typeof window === "undefined") {
     throw new Error("Wallet connect only works in the browser");
@@ -65,6 +74,28 @@ export async function connectEthereumWallet(): Promise<string> {
         : "No wallet found. Install MetaMask or scan with WalletConnect."
     );
   }
+}
+
+/** Phantom / Solflare injected provider */
+export async function connectSolanaWallet(): Promise<string> {
+  if (typeof window === "undefined") {
+    throw new Error("Wallet connect only works in the browser");
+  }
+  const w = window as unknown as {
+    solana?: { isPhantom?: boolean; connect: () => Promise<{ publicKey: { toString: () => string } }> };
+    phantom?: { solana?: { connect: () => Promise<{ publicKey: { toString: () => string } }> } };
+    solflare?: { connect: () => Promise<{ publicKey: { toString: () => string } }> };
+  };
+  const provider = w.solana || w.phantom?.solana || w.solflare;
+  if (!provider?.connect) {
+    throw new Error("No Solana wallet found. Install Phantom, or paste your Solana address.");
+  }
+  const res = await provider.connect();
+  const address = res?.publicKey?.toString?.();
+  if (!address || !isSolanaAddress(address)) {
+    throw new Error("Solana connection cancelled or invalid");
+  }
+  return address;
 }
 
 export async function signWalletMessage(address: string, message: string): Promise<string> {
