@@ -2,9 +2,14 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { createClient } from "@/lib/supabase/client";
-import type { CustomChainInput, ImportedTokenRef, OnchainChain, OnchainFootprint as Footprint, OnchainToken } from "@/lib/onchain";
+import type {
+  CustomChainInput,
+  ImportedTokenRef,
+  OnchainChain,
+  OnchainFootprint as Footprint,
+  OnchainToken,
+} from "@/lib/onchain";
 import ActivityHeatmap from "@/components/profile/ActivityHeatmap";
-import LatticeLoader from "@/components/ui/LatticeLoader";
 
 export type NamedWallet = {
   address: string;
@@ -25,16 +30,6 @@ type Props = {
 };
 
 const HEADING = "section-heading";
-
-const KII_PRESET: CustomChainInput = {
-  id: "kiichain",
-  name: "KiiChain",
-  chainId: 1783,
-  rpc: "https://json-rpc.kiivalidator.com",
-  host: "https://blockscout.kiichain.io",
-  explorer: "https://blockscout.kiichain.io/address/",
-  native: "KII",
-};
 
 function usd(value: number | null | undefined) {
   if (value == null || !Number.isFinite(value) || value <= 0) return "—";
@@ -66,6 +61,54 @@ function Metric({ label, value }: { label: string; value: string }) {
   );
 }
 
+/** Smooth progress 8% → 92% while loading (~1.2s feel, not 25s jumps). */
+function OnchainLoadBar({ active }: { active: boolean }) {
+  const [pct, setPct] = useState(8);
+  useEffect(() => {
+    if (!active) {
+      setPct(100);
+      return;
+    }
+    setPct(8);
+    const start = performance.now();
+    const duration = 1100;
+    let raf = 0;
+    const tick = (now: number) => {
+      const t = Math.min(1, (now - start) / duration);
+      // ease-out toward 92%
+      const eased = 1 - Math.pow(1 - t, 2.4);
+      setPct(8 + eased * 84);
+      if (t < 1) raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    const hold = window.setInterval(() => {
+      setPct((p) => (p < 94 ? Math.min(94, p + 0.4) : p));
+    }, 120);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.clearInterval(hold);
+    };
+  }, [active]);
+
+  return (
+    <div className="card space-y-3 p-4 sm:p-5">
+      <div className="flex items-center justify-between gap-2">
+        <p className="text-sm font-medium text-foreground">Reading onchain footprint</p>
+        <span className="text-[11px] tabular-nums text-foreground-subtle">{Math.round(pct)}%</span>
+      </div>
+      <div className="h-1.5 w-full overflow-hidden rounded-full bg-border/80">
+        <div
+          className="h-full rounded-full bg-primary transition-[width] duration-150 ease-out"
+          style={{ width: `${pct}%` }}
+        />
+      </div>
+      <p className="text-[11px] text-foreground-subtle">
+        Pulling balances, activity and tokens across chains…
+      </p>
+    </div>
+  );
+}
+
 export default function OnchainFootprint({
   address,
   ensName,
@@ -83,35 +126,25 @@ export default function OnchainFootprint({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [showDust, setShowDust] = useState(showDustTokens);
-  const [chainId, setChainId] = useState<string>("");
+  const [chainId, setChainId] = useState("");
   const [visibleIds, setVisibleIds] = useState<string[] | null>(publicChainIds);
   const [savedTokens, setSavedTokens] = useState<ImportedTokenRef[]>(importedTokens);
-  const [tokenCa, setTokenCa] = useState("");
-  const [tokenMsg, setTokenMsg] = useState<string | null>(null);
-  const [importingToken, setImportingToken] = useState(false);
-  const [chainForm, setChainForm] = useState({ name: "", chainId: "", rpc: "", explorer: "", native: "" });
-  const [savingChain, setSavingChain] = useState(false);
-  const [chainMsg, setChainMsg] = useState<string | null>(null);
-  const [chainOpen, setChainOpen] = useState(false);
-  const [pickerOpen, setPickerOpen] = useState(false);
-  const [loadStage, setLoadStage] = useState(0);
   const [reloadTick, setReloadTick] = useState(0);
   const [deepLoading, setDeepLoading] = useState(false);
-  const knownChains = [
-    { id: "ethereum", name: "Ethereum", chainId: "1", rpc: "https://ethereum.publicnode.com", host: "https://eth.blockscout.com", explorer: "https://etherscan.io", native: "ETH" },
-    { id: "bitcoin", name: "Bitcoin", chainId: "0", rpc: "", explorer: "https://mempool.space", native: "BTC" },
-    { id: "solana", name: "Solana", chainId: "0", rpc: "https://api.mainnet-beta.solana.com", explorer: "https://solscan.io", native: "SOL" },
-    { id: "arbitrum", name: "Arbitrum", chainId: "42161", rpc: "https://arbitrum-one.publicnode.com", host: "https://arbitrum.blockscout.com", explorer: "https://arbiscan.io", native: "ETH" },
-    { id: "robinhood", name: "Robinhood Chain", chainId: "4663", rpc: "https://rpc.mainnet.chain.robinhood.com", host: "https://robinhoodchain.blockscout.com", explorer: "https://robinhoodchain.blockscout.com", native: "ETH" },
-    { id: "polygon", name: "Polygon", chainId: "137", rpc: "https://polygon-bor.publicnode.com", host: "https://polygon.blockscout.com", explorer: "https://polygonscan.com", native: "POL" },
-    { id: "hyperliquid", name: "Hyperliquid", chainId: "999", rpc: "https://rpc.hyperliquid.xyz/evm", explorer: "https://app.hyperliquid.xyz", native: "HYPE" },
-    { id: "base", name: "Base", chainId: "8453", rpc: "https://base.publicnode.com", host: "https://base.blockscout.com", explorer: "https://basescan.org", native: "ETH" },
-    { id: "optimism", name: "Optimism", chainId: "10", rpc: "https://optimism.publicnode.com", host: "https://optimism.blockscout.com", explorer: "https://optimistic.etherscan.io", native: "ETH" },
-    { id: "bsc", name: "BNB Chain", chainId: "56", rpc: "https://bsc.publicnode.com", host: "https://bsc.blockscout.com", explorer: "https://bscscan.com", native: "BNB" },
-  ];
 
-  // TEMPORARY STUB — full component body will be restored in next commit if truncated
-  useEffect(() => { if (address) setActiveWallet(address); }, [address]);
+  useEffect(() => {
+    setShowDust(showDustTokens);
+  }, [showDustTokens]);
+  useEffect(() => {
+    setVisibleIds(publicChainIds);
+  }, [publicChainIds]);
+  useEffect(() => {
+    setSavedTokens(importedTokens);
+  }, [importedTokens]);
+  useEffect(() => {
+    if (address && !activeWallet) setActiveWallet(address);
+  }, [address, activeWallet]);
+
   useEffect(() => {
     if (!activeWallet) return;
     let cancelled = false;
@@ -120,64 +153,350 @@ export default function OnchainFootprint({
     const params = new URLSearchParams();
     if (customChains.length) params.set("chains", JSON.stringify(customChains));
     if (savedTokens.length) params.set("tokens", JSON.stringify(savedTokens));
-    const qs = params.toString() ? `?${params}` : "";
-    fetch(`/api/onchain/${activeWallet}${qs}`)
-      .then(async (res) => {
-        if (!res.ok) throw new Error("fail");
-        return res.json();
-      })
-      .then((json: Footprint) => {
+    // Prefer live when owner is viewing so Solana / new chains aren't stuck on stale snapshot
+    if (owner) params.set("live", "1");
+    const qs = params.toString() ? `?${params.toString()}` : "";
+
+    (async () => {
+      try {
+        const res = await fetch(`/api/onchain/${activeWallet}${qs}`, {
+          signal: AbortSignal.timeout(28000),
+        });
+        if (!res.ok) throw new Error("Could not load onchain data");
+        const json = (await res.json()) as Footprint;
         if (cancelled) return;
         setData(json);
         const preferred = [...(json.chains || [])]
-          .filter((c) => c.txCount > 0 || c.transferCount > 0 || c.imported || Number(c.balance) > 0)
-          .sort((a, b) => b.txCount - a.txCount)[0];
+          .filter(
+            (c) =>
+              c.txCount > 0 ||
+              c.transferCount > 0 ||
+              c.imported ||
+              Number(c.balance) > 0 ||
+              c.hasHoldings
+          )
+          .sort((a, b) => b.txCount - a.txCount || b.transferCount - a.transferCount)[0];
         if (preferred) setChainId(preferred.id);
-        setLoading(false);
+        else if (json.chains?.[0]) setChainId(json.chains[0].id);
+        setError(null);
+      } catch {
+        if (!cancelled) setError("stats-problem");
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [activeWallet, customChains, savedTokens, reloadTick, owner]);
+
+  // Deep activity enrichment for selected chain
+  useEffect(() => {
+    if (!activeWallet || !chainId || !data) return;
+    const current = data.chains.find((c) => c.id === chainId);
+    if (!current) return;
+    if (/solana/i.test(current.name) || current.id === "solana") return;
+    const counts = current.activityCounts || {};
+    const sampled = Object.values(counts).reduce((sum, n) => sum + n, 0);
+    if (sampled >= Math.min(current.txCount || 0, 40) && Object.keys(counts).length > 0) return;
+
+    let cancelled = false;
+    setDeepLoading(true);
+    const params = new URLSearchParams({ chain: chainId });
+    if (customChains.length) params.set("chains", JSON.stringify(customChains));
+    fetch(`/api/onchain/${activeWallet}/deep?${params.toString()}`)
+      .then(async (res) => (res.ok ? ((await res.json()) as { chain?: OnchainChain }) : null))
+      .then((json) => {
+        if (cancelled || !json?.chain) return;
+        setData((prev) => {
+          if (!prev) return prev;
+          return {
+            ...prev,
+            chains: prev.chains.map((c) => {
+              if (c.id !== json.chain!.id) return c;
+              const next = json.chain!;
+              return {
+                ...c,
+                activityDays: [...new Set([...(c.activityDays || []), ...(next.activityDays || [])])].sort(),
+                activityCounts: { ...(c.activityCounts || {}), ...(next.activityCounts || {}) },
+                activityKinds: { ...(c.activityKinds || {}), ...(next.activityKinds || {}) },
+                activityMethods: { ...(c.activityMethods || {}), ...(next.activityMethods || {}) },
+                txCount: Math.max(c.txCount || 0, next.txCount || 0),
+                uniqueContracts: Math.max(c.uniqueContracts || 0, next.uniqueContracts || 0),
+                uniqueTokens: Math.max(c.uniqueTokens || 0, next.uniqueTokens || 0),
+                tokenTrades: Math.max(c.tokenTrades || 0, next.tokenTrades || 0),
+                transferCount: Math.max(c.transferCount || 0, next.transferCount || 0),
+                volumeUsd: Math.max(c.volumeUsd || 0, next.volumeUsd || 0),
+                feesUsd: Math.max(c.feesUsd || 0, next.feesUsd || 0),
+              };
+            }),
+          };
+        });
       })
-      .catch(() => {
-        if (!cancelled) {
-          setError("stats-problem");
-          setLoading(false);
-        }
+      .catch(() => undefined)
+      .finally(() => {
+        if (!cancelled) setDeepLoading(false);
       });
     return () => {
       cancelled = true;
     };
-  }, [activeWallet, customChains, savedTokens, reloadTick]);
+  }, [activeWallet, chainId, customChains, data?.address]);
 
-  const selected = data?.chains.find((c) => c.id === chainId) || data?.chains[0] || null;
+  const interacted = useMemo(
+    () =>
+      data?.chains.filter(
+        (c) =>
+          c.txCount > 0 ||
+          c.transferCount > 0 ||
+          c.imported ||
+          Number(c.balance) > 0 ||
+          c.hasHoldings ||
+          customChains.some((x) => (x.name || "").toLowerCase() === c.name.toLowerCase())
+      ) ??
+      data?.chains ??
+      [],
+    [data, customChains]
+  );
 
-  if (loading) return <div className="card p-4 text-sm"><LatticeLoader /> Loading onchain…</div>;
-  if (error) return <div className="card p-4 text-sm text-foreground-muted">Could not load onchain stats. <button type="button" className="underline" onClick={() => setReloadTick((n) => n + 1)}>Retry</button></div>;
-  if (!data) return <div className="card p-4 text-sm text-foreground-subtle">No onchain data.</div>;
+  const publicList = useMemo(() => {
+    if (!visibleIds || visibleIds.length === 0) return interacted;
+    const filtered = interacted.filter((c) => visibleIds.includes(c.id));
+    return filtered.length ? filtered : interacted.slice(0, 1);
+  }, [interacted, visibleIds]);
+
+  const shownChains = owner ? interacted : publicList;
+
+  const selected: OnchainChain | null = useMemo(() => {
+    if (!data || !chainId) return null;
+    return data.chains.find((c) => c.id === chainId) || null;
+  }, [data, chainId]);
+
+  useEffect(() => {
+    if (!shownChains.length) return;
+    if (!shownChains.some((c) => c.id === chainId)) setChainId(shownChains[0].id);
+  }, [shownChains, chainId]);
+
+  const visibleTokens = useMemo(() => {
+    if (!data) return [] as OnchainToken[];
+    return data.tokens.filter((t) => {
+      if (selected && t.chainId !== selected.id) return false;
+      return !t.isDust || showDust;
+    });
+  }, [data, selected, showDust]);
+
+  if (owner && !address && wallets.length === 0) {
+    return (
+      <div className="card p-3 sm:p-4 text-sm text-foreground-subtle">
+        No wallet connected. Connect an EVM or Solana wallet in Profile to load onchain stats.
+      </div>
+    );
+  }
+  if (!owner && !address && wallets.length === 0) {
+    return (
+      <div className="card p-3 sm:p-4 text-sm text-foreground-subtle">
+        No onchain data available for this profile yet.
+      </div>
+    );
+  }
+
+  if (loading) return <OnchainLoadBar active />;
+
+  if (error) {
+    return (
+      <div className="card space-y-2 p-4 text-sm text-foreground-muted">
+        <p>Could not load onchain stats.</p>
+        <button type="button" className="btn-secondary text-xs w-fit" onClick={() => setReloadTick((n) => n + 1)}>
+          Retry
+        </button>
+      </div>
+    );
+  }
+
+  if (!data) {
+    return <div className="card p-4 text-sm text-foreground-subtle">No onchain data.</div>;
+  }
+
+  const ens = data.ens || ensName;
+  const metrics = selected
+    ? [
+        { label: "Interactions", value: selected.txCount.toLocaleString() },
+        { label: "Volume", value: usd(selected.volumeUsd) },
+        { label: "Contracts", value: selected.uniqueContracts.toLocaleString() },
+        { label: "Fees", value: usd(selected.feesUsd) },
+        { label: "Unique tokens", value: selected.uniqueTokens.toLocaleString() },
+        { label: "Transfers", value: selected.transferCount.toLocaleString() },
+        { label: "NFT mints", value: (selected.nftMints ?? 0).toLocaleString() },
+        {
+          label: `First txn on ${selected.name}`,
+          value: selected.walletAgeDays ? `${selected.walletAgeDays}d ago` : "—",
+        },
+        { label: "Last activity", value: timeAgo(selected.lastTx) },
+        { label: "Active days", value: selected.activeDays.toLocaleString() },
+        { label: "Active weeks", value: selected.activeWeeks.toLocaleString() },
+        { label: "Active months", value: selected.activeMonths.toLocaleString() },
+      ]
+    : [
+        { label: "Interactions", value: (data.totalTx || 0).toLocaleString() },
+        { label: "Portfolio", value: usd(data.totalValueUsd) },
+        { label: "Chains", value: String(shownChains.length) },
+      ];
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap gap-2">
-        {(data.chains || []).map((c) => (
-          <button key={c.id} type="button" onClick={() => setChainId(c.id)} className={`rounded-full border px-3 py-1 text-xs ${chainId === c.id ? "border-primary text-primary" : "border-border text-foreground-muted"}`}>
-            {c.name}
-          </button>
-        ))}
-      </div>
-      {selected && (
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-          <Metric label="Interactions" value={selected.txCount.toLocaleString()} />
-          <Metric label="Volume" value={usd(selected.volumeUsd)} />
-          <Metric label="Fees" value={usd(selected.feesUsd)} />
-          <Metric label="Tokens" value={selected.uniqueTokens.toLocaleString()} />
-          <Metric label="Transfers" value={selected.transferCount.toLocaleString()} />
-          <Metric label="Last activity" value={timeAgo(selected.lastTx)} />
-          <Metric label="Balance" value={`${selected.balance} ${selected.nativeSymbol}`} />
-          <Metric label="USD" value={usd(selected.nativeUsd)} />
-          <Metric label="Active days" value={selected.activeDays.toLocaleString()} />
+      {wallets.length > 1 && (
+        <div>
+          <h3 className={HEADING}>Wallets</h3>
+          <div className="flex flex-wrap gap-1.5">
+            {wallets.map((w) => (
+              <button
+                key={w.address}
+                type="button"
+                onClick={() => setActiveWallet(w.address)}
+                className={`rounded-full border px-2.5 py-1 text-[11px] font-medium ${
+                  activeWallet.toLowerCase() === w.address.toLowerCase()
+                    ? "border-primary text-primary bg-primary/10"
+                    : "border-border bg-surface-elevated"
+                }`}
+              >
+                {w.label}
+              </button>
+            ))}
+          </div>
         </div>
       )}
-      {selected && (selected.activityDays?.length ?? 0) > 0 && (
-        <ActivityHeatmap days={selected.activityDays} counts={selected.activityCounts} />
+
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div className="min-w-0">
+          <h3 className={HEADING}>Wallet</h3>
+          {ens && <p className="text-sm font-medium text-foreground">{ens}</p>}
+          <p className="font-mono text-xs text-foreground-muted break-all">{activeWallet}</p>
+        </div>
+        {shownChains.length > 0 && (
+          <label className="flex min-w-[10rem] flex-col gap-1 text-[11px] text-foreground-subtle">
+            <span className="uppercase tracking-wide">Chain</span>
+            <select
+              className="input text-sm py-1.5"
+              value={chainId}
+              onChange={(e) => setChainId(e.target.value)}
+              aria-label="Select chain"
+            >
+              {shownChains.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                  {c.txCount ? ` · ${c.txCount} tx` : ""}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+      </div>
+
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+        {metrics.map((m) => (
+          <Metric key={m.label} label={m.label} value={m.value} />
+        ))}
+      </div>
+
+      {selected && (
+        <div className="flex flex-wrap items-center gap-3 text-sm">
+          <span className="text-foreground-muted">
+            Balance{" "}
+            <strong className="text-foreground">
+              {selected.balance} {selected.nativeSymbol}
+            </strong>
+          </span>
+          <span className="text-foreground-muted">
+            ≈ <strong className="text-foreground">{usd(selected.nativeUsd)}</strong>
+          </span>
+        </div>
       )}
-      <p className="text-xs text-foreground-subtle">Full workspace UI is being restored; chain stats load from the live API above.</p>
+
+      <ActivityHeatmap
+        key={selected?.id || "all"}
+        days={selected?.activityDays || data.chains.flatMap((c) => c.activityDays || [])}
+        methods={selected?.activityMethods || {}}
+        counts={selected?.activityCounts}
+        kinds={selected?.activityKinds}
+        chainName={selected?.name}
+        loading={deepLoading}
+      />
+
+      {visibleTokens.length > 0 && (
+        <div>
+          <div className="mb-2 flex items-center justify-between gap-2">
+            <h3 className={HEADING}>Tokens</h3>
+            {owner && (
+              <button type="button" className="text-[11px] text-foreground-muted" onClick={() => setShowDust((v) => !v)}>
+                {showDust ? "Hide dust" : "Show dust"}
+              </button>
+            )}
+          </div>
+          <div className="space-y-1.5">
+            {visibleTokens.slice(0, 24).map((t) => (
+              <a
+                key={`${t.chainId}-${t.contract}`}
+                href={t.href}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex items-center justify-between gap-2 rounded-lg border border-border/60 px-2.5 py-1.5 text-xs hover:border-primary/40"
+              >
+                <span className="min-w-0 truncate">
+                  <span className="font-medium">{t.symbol}</span>{" "}
+                  <span className="text-foreground-subtle">{t.chain}</span>
+                </span>
+                <span className="shrink-0 tabular-nums text-foreground-muted">
+                  {t.balance} · {usd(t.usdValue)}
+                </span>
+              </a>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {owner && profileId && shownChains.length > 0 && (
+        <div className="card space-y-2 p-3">
+          <p className="text-xs font-medium">Public chain visibility</p>
+          <p className="text-[11px] text-foreground-subtle">Toggle which chains appear on your public profile.</p>
+          <div className="flex flex-wrap gap-1.5">
+            {interacted.map((c) => {
+              const on = !visibleIds || visibleIds.length === 0 || visibleIds.includes(c.id);
+              return (
+                <button
+                  key={c.id}
+                  type="button"
+                  className={`rounded-full border px-2.5 py-1 text-[11px] ${
+                    on ? "border-primary text-primary" : "border-border text-foreground-muted"
+                  }`}
+                  onClick={async () => {
+                    const current =
+                      visibleIds && visibleIds.length ? visibleIds : interacted.map((x) => x.id);
+                    const next = on ? current.filter((id) => id !== c.id) : [...current, c.id];
+                    if (next.length < 1) return;
+                    setVisibleIds(next);
+                    try {
+                      await fetch("/api/profile/onchain-prefs", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ public_chain_ids: next }),
+                      });
+                    } catch {
+                      /* ignore */
+                    }
+                  }}
+                >
+                  {c.name}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {arkhamUrl && (
+        <a href={arkhamUrl} target="_blank" rel="noopener noreferrer" className="text-xs text-primary hover:underline">
+          View on Arkham →
+        </a>
+      )}
     </div>
   );
 }
