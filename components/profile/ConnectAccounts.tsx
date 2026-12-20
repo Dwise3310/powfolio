@@ -3,7 +3,12 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
-import { connectEthereumWallet } from "@/lib/wallet";
+import {
+  connectEthereumWallet,
+  connectSolanaWallet,
+  isEvmAddress,
+  isSolanaAddress,
+} from "@/lib/wallet";
 import { startXAuth } from "@/lib/x-oauth";
 import type { Provider } from "@supabase/supabase-js";
 
@@ -87,6 +92,8 @@ export default function ConnectAccounts({
   const [googleErr, setGoogleErr] = useState<string | null>(null);
   const [walletMsg, setWalletMsg] = useState<string | null>(null);
   const [walletErr, setWalletErr] = useState<string | null>(null);
+  const [walletMode, setWalletMode] = useState<"pick" | "paste">("pick");
+  const [walletPaste, setWalletPaste] = useState("");
 
   const hasX =
     linkedProviders.includes("twitter") ||
@@ -202,19 +209,54 @@ export default function ConnectAccounts({
     router.refresh();
   }
 
-  async function connectWallet() {
+  async function saveWalletAddress(address: string, label: string) {
+    onChange("wallet_address", address);
+    const supabase = createClient();
+    await supabase.from("profiles").update({ wallet_address: address }).eq("id", profileId);
+    setWalletMsg(`${label} connected`);
+    setWalletMode("pick");
+    setWalletPaste("");
+    router.refresh();
+  }
+
+  async function connectEvmWallet() {
     setWalletErr(null);
     setWalletMsg(null);
     setLinking("wallet");
     try {
       const address = await connectEthereumWallet();
-      onChange("wallet_address", address);
-      const supabase = createClient();
-      await supabase.from("profiles").update({ wallet_address: address }).eq("id", profileId);
-      setWalletMsg("Wallet connected");
-      router.refresh();
+      await saveWalletAddress(address, "EVM wallet");
     } catch (err) {
-      setWalletErr(err instanceof Error ? err.message : "Wallet connection failed");
+      setWalletErr(err instanceof Error ? err.message : "EVM wallet connection failed");
+    }
+    setLinking(null);
+  }
+
+  async function connectSolWallet() {
+    setWalletErr(null);
+    setWalletMsg(null);
+    setLinking("wallet-sol");
+    try {
+      const address = await connectSolanaWallet();
+      await saveWalletAddress(address, "Solana wallet");
+    } catch (err) {
+      setWalletErr(err instanceof Error ? err.message : "Solana wallet connection failed");
+      setWalletMode("paste");
+    }
+    setLinking(null);
+  }
+
+  async function connectPastedWallet() {
+    setWalletErr(null);
+    setWalletMsg(null);
+    setLinking("wallet-paste");
+    try {
+      const raw = walletPaste.trim();
+      if (isEvmAddress(raw)) await saveWalletAddress(raw.toLowerCase(), "EVM wallet");
+      else if (isSolanaAddress(raw)) await saveWalletAddress(raw, "Solana wallet");
+      else setWalletErr("Paste a valid EVM (0x…) or Solana address.");
+    } catch (err) {
+      setWalletErr(err instanceof Error ? err.message : "Could not save wallet");
     }
     setLinking(null);
   }
@@ -358,6 +400,7 @@ export default function ConnectAccounts({
           </p>
           {hasGoogle && <p className="text-xs font-medium text-success">Connected</p>}
           <div>
+            {hasGitHub ? null : null}
             {hasGoogle ? (
               <button
                 type="button"
@@ -385,46 +428,60 @@ export default function ConnectAccounts({
         <div className="rounded-lg border border-border p-3 space-y-2 min-w-0">
           <p className="text-sm font-medium">Wallet</p>
           {walletAddress ? (
-            <p className="break-all font-mono text-xs text-foreground-muted">
-              {walletAddress}
-            </p>
+            <p className="break-all font-mono text-xs text-foreground-muted">{walletAddress}</p>
           ) : (
-            <p className="text-xs text-foreground-subtle">Not connected</p>
+            <p className="text-xs text-foreground-subtle">
+              Connect EVM (MetaMask) or Solana (Phantom), or paste an address
+            </p>
           )}
-          {walletAddress && (
-            <p className="text-xs font-medium text-success">Connected</p>
-          )}
-          <div className="flex flex-wrap gap-2">
-            {walletAddress ? (
-              <>
-                <button
-                  type="button"
-                  disabled={!!linking}
-                  onClick={connectWallet}
-                  className="btn-secondary text-xs"
-                >
-                  {linking === "wallet" ? "…" : "Change"}
-                </button>
-                <button
-                  type="button"
-                  disabled={!!linking}
-                  onClick={disconnectWallet}
-                  className="btn-ghost text-xs text-danger"
-                >
+          {walletAddress && <p className="text-xs font-medium text-success">Connected</p>}
+          {walletMode === "pick" ? (
+            <div className="flex flex-wrap gap-2">
+              <button type="button" disabled={!!linking} onClick={connectEvmWallet} className="btn-secondary text-xs">
+                {linking === "wallet" ? "…" : walletAddress ? "Change · EVM" : "EVM wallet"}
+              </button>
+              <button type="button" disabled={!!linking} onClick={connectSolWallet} className="btn-secondary text-xs">
+                {linking === "wallet-sol" ? "…" : walletAddress ? "Change · Solana" : "Solana wallet"}
+              </button>
+              <button type="button" disabled={!!linking} onClick={() => setWalletMode("paste")} className="btn-ghost text-xs">
+                Paste address
+              </button>
+              {walletAddress && (
+                <button type="button" disabled={!!linking} onClick={disconnectWallet} className="btn-ghost text-xs text-danger">
                   {linking === "unlink-wallet" ? "…" : "Disconnect"}
                 </button>
-              </>
-            ) : (
-              <button
-                type="button"
-                disabled={!!linking}
-                onClick={connectWallet}
-                className="btn-secondary text-xs"
-              >
-                {linking === "wallet" ? "…" : "Connect wallet"}
-              </button>
-            )}
-          </div>
+              )}
+            </div>
+          ) : (
+            <div className="space-y-2">
+              <input
+                className="input text-xs font-mono"
+                value={walletPaste}
+                onChange={(e) => setWalletPaste(e.target.value)}
+                placeholder="0x… or Solana base58"
+              />
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  disabled={!!linking || !walletPaste.trim()}
+                  onClick={connectPastedWallet}
+                  className="btn-secondary text-xs"
+                >
+                  {linking === "wallet-paste" ? "…" : "Save address"}
+                </button>
+                <button
+                  type="button"
+                  className="btn-ghost text-xs"
+                  onClick={() => {
+                    setWalletMode("pick");
+                    setWalletPaste("");
+                  }}
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          )}
           <Feedback text={walletMsg} tone="ok" />
           <Feedback text={walletErr} tone="err" />
         </div>
