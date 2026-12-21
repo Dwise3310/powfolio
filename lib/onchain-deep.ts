@@ -47,17 +47,17 @@ type NftItem = {
   token?: { address_hash?: string; type?: string };
 };
 
-/** Public explorer APIs used when Blockscout is empty / Cloudflare-blocked (same idea as zkCodex). */
-const SCAN_API: Record<string, { api: string; chainId: number }> = {
-  eth: { api: "https://api.etherscan.io/api", chainId: 1 },
-  ethereum: { api: "https://api.etherscan.io/api", chainId: 1 },
-  polygon: { api: "https://api.polygonscan.com/api", chainId: 137 },
-  base: { api: "https://api.basescan.org/api", chainId: 8453 },
-  arbitrum: { api: "https://api.arbiscan.io/api", chainId: 42161 },
-  arb: { api: "https://api.arbiscan.io/api", chainId: 42161 },
-  optimism: { api: "https://api.optimistic.etherscan.io/api", chainId: 10 },
-  op: { api: "https://api.optimistic.etherscan.io/api", chainId: 10 },
-  bsc: { api: "https://api.bscscan.com/api", chainId: 56 },
+/** EVM chain ids for Etherscan V2 unified API (full history, not "recent only"). */
+const CHAIN_IDS: Record<string, number> = {
+  eth: 1,
+  ethereum: 1,
+  polygon: 137,
+  base: 8453,
+  arbitrum: 42161,
+  arb: 42161,
+  optimism: 10,
+  op: 10,
+  bsc: 56,
 };
 
 function hostFor(chain: OnchainChain, extra: CustomChainInput[]) {
@@ -68,38 +68,20 @@ function hostFor(chain: OnchainChain, extra: CustomChainInput[]) {
   return blockscoutHostFor({ ...chain, host: match?.host }, extra);
 }
 
-async function scanTxList(chainKey: string, address: string): Promise<TxItem[]> {
-  const conf = SCAN_API[chainKey.toLowerCase()];
-  if (!conf) return [];
-  const key = process.env.ETHERSCAN_API_KEY || process.env.NEXT_PUBLIC_ETHERSCAN_API_KEY || "";
-  const qs = new URLSearchParams({
-    module: "account",
-    action: "txlist",
-    address,
-    startblock: "0",
-    endblock: "99999999",
-    page: "1",
-    offset: "100",
-    sort: "desc",
-  });
-  if (key) qs.set("apikey", key);
-  const json = (await getJson(`${conf.api}?${qs.toString()}`, 12000)) as {
-    status?: string;
-    result?: Array<{
-      timeStamp?: string;
-      value?: string;
-      gasUsed?: string;
-      gasPrice?: string;
-      to?: string;
-      from?: string;
-      methodId?: string;
-      functionName?: string;
-      contractAddress?: string;
-      isError?: string;
-    }>;
-  } | null;
-  if (!json || !Array.isArray(json.result)) return [];
-  return json.result.map((row) => {
+function mapScanRows(
+  rows: Array<{
+    timeStamp?: string;
+    value?: string;
+    gasUsed?: string;
+    gasPrice?: string;
+    to?: string;
+    from?: string;
+    methodId?: string;
+    functionName?: string;
+    contractAddress?: string;
+  }>
+): TxItem[] {
+  return rows.map((row) => {
     const gasUsed = BigInt(row.gasUsed || "0");
     const gasPrice = BigInt(row.gasPrice || "0");
     const fee = (gasUsed * gasPrice).toString();
@@ -119,6 +101,36 @@ async function scanTxList(chainKey: string, address: string): Promise<TxItem[]> 
       created_contract: row.contractAddress ? { hash: row.contractAddress } : null,
     } as TxItem;
   });
+}
+
+/**
+ * Full history via Etherscan V2 (requires ETHERSCAN_API_KEY on Vercel).
+ * startblock=0 → genesis; offset=100 most recent page of that full range.
+ */
+async function scanTxList(chainKey: string, address: string): Promise<TxItem[]> {
+  const chainId = CHAIN_IDS[chainKey.toLowerCase()];
+  if (!chainId) return [];
+  const key = process.env.ETHERSCAN_API_KEY || process.env.NEXT_PUBLIC_ETHERSCAN_API_KEY || "";
+  if (!key) return [];
+
+  const qs = new URLSearchParams({
+    chainid: String(chainId),
+    module: "account",
+    action: "txlist",
+    address,
+    startblock: "0",
+    endblock: "99999999",
+    page: "1",
+    offset: "100",
+    sort: "desc",
+    apikey: key,
+  });
+  const json = (await getJson(`https://api.etherscan.io/v2/api?${qs.toString()}`, 15000)) as {
+    status?: string;
+    result?: unknown;
+  } | null;
+  if (!json || !Array.isArray(json.result)) return [];
+  return mapScanRows(json.result as Parameters<typeof mapScanRows>[0]);
 }
 
 export async function loadChainDeep(
@@ -147,7 +159,7 @@ export async function loadChainDeep(
   ]);
 
   let txs = blockscoutTxs;
-  // Fallback: Etherscan-family scan APIs when Blockscout is empty but we know the wallet has activity
+  // Always try Etherscan V2 when Blockscout is empty (general EVM path: eth, polygon, base, arb, op, bsc)
   if (txs.length === 0) {
     const keys = [chain.id, chain.name.replace(/\s+/g, "").toLowerCase()];
     for (const k of keys) {
