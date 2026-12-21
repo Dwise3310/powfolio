@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { useBrand } from "@/components/ui/BrandProvider";
 import { usePathname } from "next/navigation";
@@ -28,6 +28,39 @@ function stripMd(s: string) {
     .replace(/__([^_]+)__/g, "$1")
     .replace(/`([^`]+)`/g, "$1")
     .replace(/^#{1,6}\s+/gm, "");
+}
+
+/** Turn plain URLs into clickable anchors (new tab). */
+function linkify(text: string): ReactNode[] {
+  const re = /(https?:\/\/[^\s<>"']+)/g;
+  const parts: ReactNode[] = [];
+  let last = 0;
+  let m: RegExpExecArray | null;
+  let key = 0;
+  while ((m = re.exec(text)) !== null) {
+    if (m.index > last) parts.push(text.slice(last, m.index));
+    let href = m[1];
+    // trim trailing punctuation common in sentences
+    href = href.replace(/[.,;:!?)\]]+$/g, "");
+    parts.push(
+      <a
+        key={`u-${key++}`}
+        href={href}
+        target="_blank"
+        rel="noopener noreferrer"
+        className="text-primary underline break-all"
+      >
+        {href}
+      </a>
+    );
+    last = m.index + m[1].length;
+    // if we stripped trailing chars, they'll still be in text after last — adjust
+    if (href.length < m[1].length) {
+      last = m.index + href.length;
+    }
+  }
+  if (last < text.length) parts.push(text.slice(last));
+  return parts.length ? parts : [text];
 }
 
 type Props = {
@@ -160,9 +193,10 @@ export default function Pow3Bot({ context }: Props) {
       try {
         guestId = localStorage.getItem("pow3bot-guest-id") || "";
         if (!guestId) {
-          guestId = typeof crypto !== "undefined" && "randomUUID" in crypto
-            ? crypto.randomUUID().replace(/-/g, "")
-            : `guest_${Date.now().toString(36)}_${Math.random().toString(36).slice(2)}`;
+          guestId =
+            typeof crypto !== "undefined" && "randomUUID" in crypto
+              ? crypto.randomUUID().replace(/-/g, "")
+              : `guest_${Date.now().toString(36)}_${Math.random().toString(36).slice(2)}`;
           localStorage.setItem("pow3bot-guest-id", guestId);
         }
       } catch {
@@ -300,7 +334,7 @@ export default function Pow3Bot({ context }: Props) {
                     : "mr-4 bg-surface-elevated text-foreground-muted"
                 }`}
               >
-                {m.content}
+                {linkify(m.content)}
               </div>
             ))}
             {loading && <p className="text-[11px] text-foreground-subtle">Thinking…</p>}
@@ -337,19 +371,21 @@ export default function Pow3Bot({ context }: Props) {
               disabled={loading}
               maxLength={4000}
             />
-            <button
-              type="submit"
-              className="btn-primary text-xs px-3 py-2"
-              disabled={loading || !input.trim()}
-            >
+            <button type="submit" className="btn-primary text-xs px-3 py-2" disabled={loading || !input.trim()}>
               Send
             </button>
           </form>
           {rateLimitWarning && (
             <div role="alert" className="mx-3 mb-3 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-foreground">
               <p>{rateLimitWarning.message}</p>
-              {rateLimitWarning.signIn && <Link href="/login" className="mt-1 inline-block font-semibold text-primary underline" onClick={() => setOpen(false)}>Sign in to continue</Link>}
-              <button type="button" className="ml-3 underline text-foreground-muted" onClick={() => setRateLimitWarning(null)}>Dismiss</button>
+              {rateLimitWarning.signIn && (
+                <Link href="/login" className="mt-1 inline-block font-semibold text-primary underline" onClick={() => setOpen(false)}>
+                  Sign in to continue
+                </Link>
+              )}
+              <button type="button" className="ml-3 underline text-foreground-muted" onClick={() => setRateLimitWarning(null)}>
+                Dismiss
+              </button>
             </div>
           )}
           {error && !rateLimitWarning && <p className="px-3 pb-2 text-[10px] text-danger">{error}</p>}
