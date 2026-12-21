@@ -1,7 +1,6 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { createClient } from "@/lib/supabase/client";
 import type {
   CustomChainInput,
   ImportedTokenRef,
@@ -52,6 +51,40 @@ function timeAgo(iso: string | null) {
   return new Date(iso).toLocaleDateString();
 }
 
+function isSolanaAddr(value: string) {
+  return /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(value.trim()) && !value.startsWith("0x");
+}
+
+function zkSlug(chain: { id: string; name: string } | null) {
+  if (!chain) return "ethereum";
+  const map: Record<string, string> = {
+    eth: "ethereum",
+    ethereum: "ethereum",
+    polygon: "polygon",
+    base: "base",
+    arbitrum: "arbitrum",
+    arb: "arbitrum",
+    optimism: "optimism",
+    op: "optimism",
+    bsc: "bsc",
+    kiichain: "kiichain",
+  };
+  return map[chain.id] || map[chain.name.toLowerCase()] || chain.id || "ethereum";
+}
+
+function viewOnLinks(address: string, chain: { id: string; name: string } | null) {
+  const addr = address.trim();
+  if (isSolanaAddr(addr)) {
+    return [{ label: "Solscan", href: `https://solscan.io/account/${addr}` }];
+  }
+  return [
+    { label: "Etherscan", href: `https://etherscan.io/address/${addr}` },
+    { label: "Arkham", href: `https://platform.arkhamintelligence.com/explorer/address/${addr}` },
+    { label: "DeBank", href: `https://debank.com/profile/${addr}` },
+    { label: "zkCodex", href: `https://zkcodex.com/${zkSlug(chain)}/${addr}` },
+  ];
+}
+
 function Metric({ label, value }: { label: string; value: string }) {
   return (
     <div className="py-1">
@@ -61,7 +94,6 @@ function Metric({ label, value }: { label: string; value: string }) {
   );
 }
 
-/** Smooth progress 8% → 92% while loading (~1.2s feel, not 25s jumps). */
 function OnchainLoadBar({ active }: { active: boolean }) {
   const [pct, setPct] = useState(8);
   useEffect(() => {
@@ -75,7 +107,6 @@ function OnchainLoadBar({ active }: { active: boolean }) {
     let raf = 0;
     const tick = (now: number) => {
       const t = Math.min(1, (now - start) / duration);
-      // ease-out toward 92%
       const eased = 1 - Math.pow(1 - t, 2.4);
       setPct(8 + eased * 84);
       if (t < 1) raf = requestAnimationFrame(tick);
@@ -97,14 +128,9 @@ function OnchainLoadBar({ active }: { active: boolean }) {
         <span className="text-[11px] tabular-nums text-foreground-subtle">{Math.round(pct)}%</span>
       </div>
       <div className="h-1.5 w-full overflow-hidden rounded-full bg-border/80">
-        <div
-          className="h-full rounded-full bg-primary transition-[width] duration-150 ease-out"
-          style={{ width: `${pct}%` }}
-        />
+        <div className="h-full rounded-full bg-primary transition-[width] duration-150 ease-out" style={{ width: `${pct}%` }} />
       </div>
-      <p className="text-[11px] text-foreground-subtle">
-        Pulling balances, activity and tokens across chains…
-      </p>
+      <p className="text-[11px] text-foreground-subtle">Pulling balances, activity and tokens across chains…</p>
     </div>
   );
 }
@@ -132,15 +158,9 @@ export default function OnchainFootprint({
   const [reloadTick, setReloadTick] = useState(0);
   const [deepLoading, setDeepLoading] = useState(false);
 
-  useEffect(() => {
-    setShowDust(showDustTokens);
-  }, [showDustTokens]);
-  useEffect(() => {
-    setVisibleIds(publicChainIds);
-  }, [publicChainIds]);
-  useEffect(() => {
-    setSavedTokens(importedTokens);
-  }, [importedTokens]);
+  useEffect(() => setShowDust(showDustTokens), [showDustTokens]);
+  useEffect(() => setVisibleIds(publicChainIds), [publicChainIds]);
+  useEffect(() => setSavedTokens(importedTokens), [importedTokens]);
   useEffect(() => {
     if (address && !activeWallet) setActiveWallet(address);
   }, [address, activeWallet]);
@@ -153,28 +173,17 @@ export default function OnchainFootprint({
     const params = new URLSearchParams();
     if (customChains.length) params.set("chains", JSON.stringify(customChains));
     if (savedTokens.length) params.set("tokens", JSON.stringify(savedTokens));
-    // Prefer live when owner is viewing so Solana / new chains aren't stuck on stale snapshot
     if (owner) params.set("live", "1");
     const qs = params.toString() ? `?${params.toString()}` : "";
-
     (async () => {
       try {
-        const res = await fetch(`/api/onchain/${activeWallet}${qs}`, {
-          signal: AbortSignal.timeout(28000),
-        });
-        if (!res.ok) throw new Error("Could not load onchain data");
+        const res = await fetch(`/api/onchain/${activeWallet}${qs}`, { signal: AbortSignal.timeout(28000) });
+        if (!res.ok) throw new Error("fail");
         const json = (await res.json()) as Footprint;
         if (cancelled) return;
         setData(json);
         const preferred = [...(json.chains || [])]
-          .filter(
-            (c) =>
-              c.txCount > 0 ||
-              c.transferCount > 0 ||
-              c.imported ||
-              Number(c.balance) > 0 ||
-              c.hasHoldings
-          )
+          .filter((c) => c.txCount > 0 || c.transferCount > 0 || c.imported || Number(c.balance) > 0 || c.hasHoldings)
           .sort((a, b) => b.txCount - a.txCount || b.transferCount - a.transferCount)[0];
         if (preferred) setChainId(preferred.id);
         else if (json.chains?.[0]) setChainId(json.chains[0].id);
@@ -190,7 +199,6 @@ export default function OnchainFootprint({
     };
   }, [activeWallet, customChains, savedTokens, reloadTick, owner]);
 
-  // Deep activity enrichment for selected chain
   useEffect(() => {
     if (!activeWallet || !chainId || !data) return;
     const current = data.chains.find((c) => c.id === chainId);
@@ -199,7 +207,6 @@ export default function OnchainFootprint({
     const counts = current.activityCounts || {};
     const sampled = Object.values(counts).reduce((sum, n) => sum + n, 0);
     if (sampled >= Math.min(current.txCount || 0, 40) && Object.keys(counts).length > 0) return;
-
     let cancelled = false;
     setDeepLoading(true);
     const params = new URLSearchParams({ chain: chainId });
@@ -228,6 +235,12 @@ export default function OnchainFootprint({
                 transferCount: Math.max(c.transferCount || 0, next.transferCount || 0),
                 volumeUsd: Math.max(c.volumeUsd || 0, next.volumeUsd || 0),
                 feesUsd: Math.max(c.feesUsd || 0, next.feesUsd || 0),
+                firstTx: c.firstTx || next.firstTx,
+                lastTx: next.lastTx || c.lastTx,
+                walletAgeDays: Math.max(c.walletAgeDays || 0, next.walletAgeDays || 0),
+                activeDays: Math.max(c.activeDays || 0, next.activeDays || 0),
+                activeWeeks: Math.max(c.activeWeeks || 0, next.activeWeeks || 0),
+                activeMonths: Math.max(c.activeMonths || 0, next.activeMonths || 0),
               };
             }),
           };
@@ -257,25 +270,20 @@ export default function OnchainFootprint({
       [],
     [data, customChains]
   );
-
   const publicList = useMemo(() => {
     if (!visibleIds || visibleIds.length === 0) return interacted;
     const filtered = interacted.filter((c) => visibleIds.includes(c.id));
     return filtered.length ? filtered : interacted.slice(0, 1);
   }, [interacted, visibleIds]);
-
   const shownChains = owner ? interacted : publicList;
-
-  const selected: OnchainChain | null = useMemo(() => {
+  const selected = useMemo(() => {
     if (!data || !chainId) return null;
     return data.chains.find((c) => c.id === chainId) || null;
   }, [data, chainId]);
-
   useEffect(() => {
     if (!shownChains.length) return;
     if (!shownChains.some((c) => c.id === chainId)) setChainId(shownChains[0].id);
   }, [shownChains, chainId]);
-
   const visibleTokens = useMemo(() => {
     if (!data) return [] as OnchainToken[];
     return data.tokens.filter((t) => {
@@ -293,14 +301,10 @@ export default function OnchainFootprint({
   }
   if (!owner && !address && wallets.length === 0) {
     return (
-      <div className="card p-3 sm:p-4 text-sm text-foreground-subtle">
-        No onchain data available for this profile yet.
-      </div>
+      <div className="card p-3 sm:p-4 text-sm text-foreground-subtle">No onchain data available for this profile yet.</div>
     );
   }
-
   if (loading) return <OnchainLoadBar active />;
-
   if (error) {
     return (
       <div className="card space-y-2 p-4 text-sm text-foreground-muted">
@@ -311,10 +315,7 @@ export default function OnchainFootprint({
       </div>
     );
   }
-
-  if (!data) {
-    return <div className="card p-4 text-sm text-foreground-subtle">No onchain data.</div>;
-  }
+  if (!data) return <div className="card p-4 text-sm text-foreground-subtle">No onchain data.</div>;
 
   const ens = data.ens || ensName;
   const metrics = selected
@@ -326,10 +327,7 @@ export default function OnchainFootprint({
         { label: "Unique tokens", value: selected.uniqueTokens.toLocaleString() },
         { label: "Transfers", value: selected.transferCount.toLocaleString() },
         { label: "NFT mints", value: (selected.nftMints ?? 0).toLocaleString() },
-        {
-          label: `First txn on ${selected.name}`,
-          value: selected.walletAgeDays ? `${selected.walletAgeDays}d ago` : "—",
-        },
+        { label: `First txn on ${selected.name}`, value: selected.walletAgeDays ? `${selected.walletAgeDays}d ago` : "—" },
         { label: "Last activity", value: timeAgo(selected.lastTx) },
         { label: "Active days", value: selected.activeDays.toLocaleString() },
         { label: "Active weeks", value: selected.activeWeeks.toLocaleString() },
@@ -340,6 +338,8 @@ export default function OnchainFootprint({
         { label: "Portfolio", value: usd(data.totalValueUsd) },
         { label: "Chains", value: String(shownChains.length) },
       ];
+
+  const explorers = viewOnLinks(activeWallet, selected);
 
   return (
     <div className="space-y-4">
@@ -374,12 +374,7 @@ export default function OnchainFootprint({
         {shownChains.length > 0 && (
           <label className="flex min-w-[10rem] flex-col gap-1 text-[11px] text-foreground-subtle">
             <span className="uppercase tracking-wide">Chain</span>
-            <select
-              className="input text-sm py-1.5"
-              value={chainId}
-              onChange={(e) => setChainId(e.target.value)}
-              aria-label="Select chain"
-            >
+            <select className="input text-sm py-1.5" value={chainId} onChange={(e) => setChainId(e.target.value)} aria-label="Select chain">
               {shownChains.map((c) => (
                 <option key={c.id} value={c.id}>
                   {c.name}
@@ -441,8 +436,7 @@ export default function OnchainFootprint({
                 className="flex items-center justify-between gap-2 rounded-lg border border-border/60 px-2.5 py-1.5 text-xs hover:border-primary/40"
               >
                 <span className="min-w-0 truncate">
-                  <span className="font-medium">{t.symbol}</span>{" "}
-                  <span className="text-foreground-subtle">{t.chain}</span>
+                  <span className="font-medium">{t.symbol}</span> <span className="text-foreground-subtle">{t.chain}</span>
                 </span>
                 <span className="shrink-0 tabular-nums text-foreground-muted">
                   {t.balance} · {usd(t.usdValue)}
@@ -456,7 +450,6 @@ export default function OnchainFootprint({
       {owner && profileId && shownChains.length > 0 && (
         <div className="card space-y-2 p-3">
           <p className="text-xs font-medium">Public chain visibility</p>
-          <p className="text-[11px] text-foreground-subtle">Toggle which chains appear on your public profile.</p>
           <div className="flex flex-wrap gap-1.5">
             {interacted.map((c) => {
               const on = !visibleIds || visibleIds.length === 0 || visibleIds.includes(c.id);
@@ -464,12 +457,9 @@ export default function OnchainFootprint({
                 <button
                   key={c.id}
                   type="button"
-                  className={`rounded-full border px-2.5 py-1 text-[11px] ${
-                    on ? "border-primary text-primary" : "border-border text-foreground-muted"
-                  }`}
+                  className={`rounded-full border px-2.5 py-1 text-[11px] ${on ? "border-primary text-primary" : "border-border text-foreground-muted"}`}
                   onClick={async () => {
-                    const current =
-                      visibleIds && visibleIds.length ? visibleIds : interacted.map((x) => x.id);
+                    const current = visibleIds && visibleIds.length ? visibleIds : interacted.map((x) => x.id);
                     const next = on ? current.filter((id) => id !== c.id) : [...current, c.id];
                     if (next.length < 1) return;
                     setVisibleIds(next);
@@ -492,11 +482,19 @@ export default function OnchainFootprint({
         </div>
       )}
 
-      {arkhamUrl && (
-        <a href={arkhamUrl} target="_blank" rel="noopener noreferrer" className="text-xs text-primary hover:underline">
-          View on Arkham →
-        </a>
-      )}
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+        <span className="text-foreground-subtle">View on</span>
+        {explorers.map((l) => (
+          <a key={l.label} href={l.href} target="_blank" rel="noopener noreferrer" className="text-primary hover:underline">
+            {l.label}
+          </a>
+        ))}
+        {arkhamUrl && !explorers.some((l) => l.label === "Arkham") && (
+          <a href={arkhamUrl} target="_blank" rel="noopener noreferrer" className="text-primary hover:underline">
+            Arkham
+          </a>
+        )}
+      </div>
     </div>
   );
 }
