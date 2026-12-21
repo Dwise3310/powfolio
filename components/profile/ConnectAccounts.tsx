@@ -3,12 +3,7 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
-import {
-  connectEthereumWallet,
-  connectSolanaWallet,
-  isEvmAddress,
-  isSolanaAddress,
-} from "@/lib/wallet";
+import { connectEthereumWallet, connectSolanaWallet } from "@/lib/wallet";
 import { startXAuth } from "@/lib/x-oauth";
 import type { Provider } from "@supabase/supabase-js";
 
@@ -92,13 +87,9 @@ export default function ConnectAccounts({
   const [googleErr, setGoogleErr] = useState<string | null>(null);
   const [walletMsg, setWalletMsg] = useState<string | null>(null);
   const [walletErr, setWalletErr] = useState<string | null>(null);
-  const [walletMode, setWalletMode] = useState<"pick" | "paste">("pick");
-  const [walletPaste, setWalletPaste] = useState("");
 
   const hasX =
-    linkedProviders.includes("twitter") ||
-    linkedProviders.includes("x") ||
-    !!xUrl;
+    linkedProviders.includes("twitter") || linkedProviders.includes("x") || !!xUrl;
   const hasGitHub = linkedProviders.includes("github") || !!githubUrl;
   const hasGoogle = linkedProviders.includes("google");
 
@@ -214,8 +205,6 @@ export default function ConnectAccounts({
     const supabase = createClient();
     await supabase.from("profiles").update({ wallet_address: address }).eq("id", profileId);
     setWalletMsg(`${label} connected`);
-    setWalletMode("pick");
-    setWalletPaste("");
     router.refresh();
   }
 
@@ -240,23 +229,11 @@ export default function ConnectAccounts({
       const address = await connectSolanaWallet();
       await saveWalletAddress(address, "Solana wallet");
     } catch (err) {
-      setWalletErr(err instanceof Error ? err.message : "Solana wallet connection failed");
-      setWalletMode("paste");
-    }
-    setLinking(null);
-  }
-
-  async function connectPastedWallet() {
-    setWalletErr(null);
-    setWalletMsg(null);
-    setLinking("wallet-paste");
-    try {
-      const raw = walletPaste.trim();
-      if (isEvmAddress(raw)) await saveWalletAddress(raw.toLowerCase(), "EVM wallet");
-      else if (isSolanaAddress(raw)) await saveWalletAddress(raw, "Solana wallet");
-      else setWalletErr("Paste a valid EVM (0x…) or Solana address.");
-    } catch (err) {
-      setWalletErr(err instanceof Error ? err.message : "Could not save wallet");
+      setWalletErr(
+        err instanceof Error
+          ? err.message
+          : "Solana connection failed. Install Phantom and try again."
+      );
     }
     setLinking(null);
   }
@@ -274,19 +251,11 @@ export default function ConnectAccounts({
             <span className="text-foreground-subtle">Email 1 (login): </span>
             <span className="font-medium break-all">{email || "—"}</span>
           </div>
-          <PublicToggle
-            on={showPrimaryEmail}
-            disabled={!email}
-            onChange={(v) => onChange("show_primary_email", v)}
-          />
+          <PublicToggle on={showPrimaryEmail} disabled={!email} onChange={(v) => onChange("show_primary_email", v)} />
         </div>
 
         {!showSecondEmail ? (
-          <button
-            type="button"
-            className="btn-secondary text-xs"
-            onClick={() => setShowSecondEmail(true)}
-          >
+          <button type="button" className="btn-secondary text-xs" onClick={() => setShowSecondEmail(true)}>
             + Add second email
           </button>
         ) : (
@@ -337,21 +306,11 @@ export default function ConnectAccounts({
           {hasX && <p className="text-xs font-medium text-success">Connected</p>}
           <div>
             {hasX ? (
-              <button
-                type="button"
-                disabled={!!linking}
-                onClick={() => disconnectProvider("twitter")}
-                className="btn-ghost text-xs text-danger"
-              >
+              <button type="button" disabled={!!linking} onClick={() => disconnectProvider("twitter")} className="btn-ghost text-xs text-danger">
                 {linking === "unlink-twitter" ? "…" : "Disconnect"}
               </button>
             ) : (
-              <button
-                type="button"
-                disabled={!!linking}
-                onClick={() => linkProvider("twitter", "twitter")}
-                className="btn-secondary text-xs"
-              >
+              <button type="button" disabled={!!linking} onClick={() => linkProvider("twitter", "twitter")} className="btn-secondary text-xs">
                 {linking === "twitter" ? "…" : "Connect X"}
               </button>
             )}
@@ -370,21 +329,11 @@ export default function ConnectAccounts({
           {hasGitHub && <p className="text-xs font-medium text-success">Connected</p>}
           <div>
             {hasGitHub ? (
-              <button
-                type="button"
-                disabled={!!linking}
-                onClick={() => disconnectProvider("github")}
-                className="btn-ghost text-xs text-danger"
-              >
+              <button type="button" disabled={!!linking} onClick={() => disconnectProvider("github")} className="btn-ghost text-xs text-danger">
                 {linking === "unlink-github" ? "…" : "Disconnect"}
               </button>
             ) : (
-              <button
-                type="button"
-                disabled={!!linking}
-                onClick={() => linkProvider("github", "github")}
-                className="btn-secondary text-xs"
-              >
+              <button type="button" disabled={!!linking} onClick={() => linkProvider("github", "github")} className="btn-secondary text-xs">
                 {linking === "github" ? "…" : "Connect GitHub"}
               </button>
             )}
@@ -395,28 +344,15 @@ export default function ConnectAccounts({
 
         <div className="rounded-lg border border-border p-3 space-y-2 min-w-0">
           <p className="text-sm font-medium">Google</p>
-          <p className="text-xs text-foreground-subtle">
-            {hasGoogle ? "Used for login" : "Not connected"}
-          </p>
+          <p className="text-xs text-foreground-subtle">{hasGoogle ? "Used for login" : "Not connected"}</p>
           {hasGoogle && <p className="text-xs font-medium text-success">Connected</p>}
           <div>
-            {hasGitHub ? null : null}
             {hasGoogle ? (
-              <button
-                type="button"
-                disabled={!!linking}
-                onClick={() => disconnectProvider("google")}
-                className="btn-ghost text-xs text-danger"
-              >
+              <button type="button" disabled={!!linking} onClick={() => disconnectProvider("google")} className="btn-ghost text-xs text-danger">
                 {linking === "unlink-google" ? "…" : "Disconnect"}
               </button>
             ) : (
-              <button
-                type="button"
-                disabled={!!linking}
-                onClick={() => linkProvider("google", "google")}
-                className="btn-secondary text-xs"
-              >
+              <button type="button" disabled={!!linking} onClick={() => linkProvider("google", "google")} className="btn-secondary text-xs">
                 {linking === "google" ? "…" : "Connect Google"}
               </button>
             )}
@@ -431,57 +367,23 @@ export default function ConnectAccounts({
             <p className="break-all font-mono text-xs text-foreground-muted">{walletAddress}</p>
           ) : (
             <p className="text-xs text-foreground-subtle">
-              Connect EVM (MetaMask) or Solana (Phantom), or paste an address
+              Connect EVM (MetaMask / WalletConnect) or Solana (Phantom). Ownership is proven — addresses cannot be pasted.
             </p>
           )}
           {walletAddress && <p className="text-xs font-medium text-success">Connected</p>}
-          {walletMode === "pick" ? (
-            <div className="flex flex-wrap gap-2">
-              <button type="button" disabled={!!linking} onClick={connectEvmWallet} className="btn-secondary text-xs">
-                {linking === "wallet" ? "…" : walletAddress ? "Change · EVM" : "EVM wallet"}
+          <div className="flex flex-wrap gap-2">
+            <button type="button" disabled={!!linking} onClick={connectEvmWallet} className="btn-secondary text-xs">
+              {linking === "wallet" ? "…" : walletAddress ? "Change · EVM" : "EVM wallet"}
+            </button>
+            <button type="button" disabled={!!linking} onClick={connectSolWallet} className="btn-secondary text-xs">
+              {linking === "wallet-sol" ? "…" : walletAddress ? "Change · Solana" : "Solana (Phantom)"}
+            </button>
+            {walletAddress && (
+              <button type="button" disabled={!!linking} onClick={disconnectWallet} className="btn-ghost text-xs text-danger">
+                {linking === "unlink-wallet" ? "…" : "Disconnect"}
               </button>
-              <button type="button" disabled={!!linking} onClick={connectSolWallet} className="btn-secondary text-xs">
-                {linking === "wallet-sol" ? "…" : walletAddress ? "Change · Solana" : "Solana wallet"}
-              </button>
-              <button type="button" disabled={!!linking} onClick={() => setWalletMode("paste")} className="btn-ghost text-xs">
-                Paste address
-              </button>
-              {walletAddress && (
-                <button type="button" disabled={!!linking} onClick={disconnectWallet} className="btn-ghost text-xs text-danger">
-                  {linking === "unlink-wallet" ? "…" : "Disconnect"}
-                </button>
-              )}
-            </div>
-          ) : (
-            <div className="space-y-2">
-              <input
-                className="input text-xs font-mono"
-                value={walletPaste}
-                onChange={(e) => setWalletPaste(e.target.value)}
-                placeholder="0x… or Solana base58"
-              />
-              <div className="flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  disabled={!!linking || !walletPaste.trim()}
-                  onClick={connectPastedWallet}
-                  className="btn-secondary text-xs"
-                >
-                  {linking === "wallet-paste" ? "…" : "Save address"}
-                </button>
-                <button
-                  type="button"
-                  className="btn-ghost text-xs"
-                  onClick={() => {
-                    setWalletMode("pick");
-                    setWalletPaste("");
-                  }}
-                >
-                  Cancel
-                </button>
-              </div>
-            </div>
-          )}
+            )}
+          </div>
           <Feedback text={walletMsg} tone="ok" />
           <Feedback text={walletErr} tone="err" />
         </div>
@@ -508,12 +410,7 @@ export default function ConnectAccounts({
 
         <div className="rounded-lg border border-border p-3 space-y-2 min-w-0">
           <span className="text-sm font-medium">ENS</span>
-          <input
-            className="input text-xs"
-            value={ensName}
-            onChange={(e) => onChange("ens_name", e.target.value)}
-            placeholder="name.eth"
-          />
+          <input className="input text-xs" value={ensName} onChange={(e) => onChange("ens_name", e.target.value)} placeholder="name.eth" />
         </div>
       </div>
     </div>
